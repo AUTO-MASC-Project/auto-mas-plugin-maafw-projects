@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { runProcess } from '@auto-mas/plugin-sdk/server/execution'
 import { withinProject } from '../../shared/maa/managed-project-path.ts'
@@ -95,13 +95,16 @@ export class MaaNodeAgentEnvironments {
       } })
       const cwd = join(directory, packageRoot)
       if (await nodeAgentLock(cwd) !== lock) throw new Error('复制时 Node Agent 锁文件已变化，请重试')
-      await runProcess({
-        id: 'maafw-node-agent-env', name: 'MaaFramework Node Agent', adapter: 'general',
-        command: tools.command, args: [...tools.args, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
-        cwd, env: { npm_config_cache: join(base, 'cache') },
-      }, { signal: AbortSignal.timeout(10 * 60_000), log: () => {} }).catch(error => {
-        throw new Error('Node Agent npm ci 失败，请检查项目锁文件与 npm 来源', { cause: error })
-      })
+      const work = await mkdtemp(join(base, '.npm-'))
+      try {
+        await runProcess({
+          id: 'maafw-node-agent-env', name: 'MaaFramework Node Agent', adapter: 'general',
+          command: tools.command, args: [...tools.args, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
+          cwd, env: { npm_config_cache: join(base, 'cache'), TMPDIR: work, TEMP: work, TMP: work },
+        }, { signal: AbortSignal.timeout(10 * 60_000), log: () => {} }).catch(error => {
+          throw new Error('Node Agent npm ci 失败，请检查项目锁文件与 npm 来源', { cause: error })
+        })
+      } finally { await rm(work, { recursive: true, force: true }) }
       const prepared = new Date().toISOString()
       // npm may create Windows junctions that embed the final installation path.
       await writeFile(temporary, JSON.stringify({ schema: 1, source, packageRoot, lock, node: tools.node, prepared }), {

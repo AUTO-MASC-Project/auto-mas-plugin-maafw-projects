@@ -9,7 +9,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@auto-mas/auto-mas-plugin-maafw-projects@workspace:."
   dependencies:
-    "@auto-mas/plugin-sdk": "npm:0.1.0"
+    "@auto-mas/plugin-sdk": "npm:0.1.1"
     "@maaxyz/maa-node": "npm:5.16.1"
     "@types/node": "npm:24.19.2"
     "@types/unzipper": "npm:0.10.11"
@@ -20,16 +20,16 @@ __metadata:
     typescript: "npm:6.0.2"
     unzipper: "npm:0.12.5"
   peerDependencies:
-    "@auto-mas/plugin-sdk": 0.1.0
+    "@auto-mas/plugin-sdk": 0.1.1
   dependenciesMeta:
     "@maaxyz/maa-node":
       optional: true
   languageName: unknown
   linkType: soft
 
-"@auto-mas/plugin-sdk@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@auto-mas/plugin-sdk@npm:0.1.0"
+"@auto-mas/plugin-sdk@npm:0.1.1":
+  version: 0.1.1
+  resolution: "@auto-mas/plugin-sdk@npm:0.1.1"
   dependencies:
     tar: "npm:7.5.23"
   peerDependencies:
@@ -48,7 +48,7 @@ __metadata:
       optional: true
     vue:
       optional: true
-  checksum: 10c0/cdb08f259e24aa9b9c8c0d709298200648b9a1b8a42c1fd60bf7241c8a37ad58b190b67c315e78593a7d5379eef3ac1fb4b30fe5290b5b73122a0e1937c287cb
+  checksum: 10c0/3c6ca520792017876e32f049f3065c9f5c49f45533584fc2cff3933cc12bebdf8dd9d6223c23a8e0ffd26179a0105e5e6449b8b720f058b3a59d382c20e831f4
   languageName: node
   linkType: hard
 

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { runProcess } from '@auto-mas/plugin-sdk/server/execution'
 import { projectIdPattern, withinProject } from '../../shared/maa/managed-project-path.ts'
@@ -103,10 +103,14 @@ export class MaaAgentEnvironments {
     const temp = join(base, `.ready-${generation}.json`)
     let published = false
     try {
-      await this.sync(process.platform === 'win32' ? 'uv.exe' : 'uv', ['sync', '--locked', '--no-install-project', '--no-dev'], {
-        cwd: project,
-        env: { UV_PROJECT_ENVIRONMENT: environment, UV_PYTHON_INSTALL_DIR: join(this.dir, 'interpreters'), UV_CACHE_DIR: join(this.dir, 'cache') },
-      })
+      const work = await mkdtemp(join(staging, '.work-'))
+      try {
+        await this.sync(process.platform === 'win32' ? 'uv.exe' : 'uv', ['sync', '--locked', '--no-install-project', '--no-dev'], {
+          cwd: project,
+          env: { UV_PROJECT_ENVIRONMENT: environment, UV_PYTHON_INSTALL_DIR: join(this.dir, 'interpreters'), UV_CACHE_DIR: join(this.dir, 'cache'),
+            TMPDIR: work, TMP: work, TEMP: work, PYTHONDONTWRITEBYTECODE: '1' },
+        })
+      } finally { await rm(work, { recursive: true, force: true }) }
       if (!await stat(python).then(item => item.isFile(), () => false)) throw new Error('uv 未生成可用的项目 Python 程序')
       const prepared = new Date().toISOString()
       await writeFile(temp, JSON.stringify({ generation, prepared }), { flag: 'wx', mode: 0o600 })

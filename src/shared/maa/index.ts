@@ -13,19 +13,20 @@ type WorkerMessage =
   | { type: 'done' }
   | { type: 'failed'; error: string };
 
-const workerPath = fileURLToPath(new URL('./worker.ts', import.meta.url));
+const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url));
 
-export async function runMaa(input: MaaRunInput, options: RunOptions): Promise<void> {
+export async function runMaa(input: MaaRunInput, options: RunOptions, directory: string, work: string): Promise<void> {
   const { signal, log, started, launchProcess } = options;
   signal.throwIfAborted();
-  const env = { ...adbEnvironment(input.adbServerPort), ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+  const env = { TMPDIR: work, TEMP: work, TMP: work, PYTHONDONTWRITEBYTECODE: '1', ...adbEnvironment(input.adbServerPort), ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
   if (launchProcess) {
-    await launchProcess({ command: process.execPath, args: [workerPath, '--mas-stdio'], env,
+    await launchProcess({ command: process.execPath, args: [workerPath, '--mas-stdio'], env, cwd: directory,
       stdin: JSON.stringify({ type: 'run', input }) }, options);
     return;
   }
   await new Promise<void>((resolve, reject) => {
     const worker = fork(workerPath, [], {
+      cwd: directory,
       detached: process.platform !== 'win32',
       env: { ...process.env, ...env },
       execArgv: [],

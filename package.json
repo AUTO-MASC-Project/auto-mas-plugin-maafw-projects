@@ -4,7 +4,7 @@
     "type": "git",
     "url": "git+https://github.com/AUTO-MASC-Project/auto-mas-plugin-maafw-projects.git"
   },
-  "version": "0.2.3",
+  "version": "0.2.4",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.js",
@@ -45,14 +45,14 @@
       "schemastery": "3.18.0",
       "tar": "7.5.23",
       "unzipper": "0.12.5",
-      "@auto-mas/plugin-sdk": "0.1.0"
+      "@auto-mas/plugin-sdk": "0.1.1"
     },
     "optionalHostDependencies": [
       "@maaxyz/maa-node"
     ]
   },
   "peerDependencies": {
-    "@auto-mas/plugin-sdk": "0.1.0"
+    "@auto-mas/plugin-sdk": "0.1.1"
   },
   "optionalDependencies": {
     "@maaxyz/maa-node": "5.16.1"
@@ -64,7 +64,7 @@
     "prepack": "node build.mjs"
   },
   "devDependencies": {
-    "@auto-mas/plugin-sdk": "0.1.0",
+    "@auto-mas/plugin-sdk": "0.1.1",
     "@types/node": "24.19.2",
     "@types/unzipper": "0.10.11",
     "cordis": "4.0.0-rc.13",

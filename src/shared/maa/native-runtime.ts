@@ -1,6 +1,6 @@
-import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
+import { realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
 import { runProcess } from '@auto-mas/plugin-sdk/server/execution'
 import { adbEnvironment } from '@auto-mas/plugin-sdk/server/emulator-managers'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
@@ -23,12 +23,13 @@ export async function nativeRuntimePaths(python: string | undefined, libraries: 
 
 async function invoke(paths: NonNullable<Awaited<ReturnType<typeof nativeRuntimePaths>>>, job: ReturnType<typeof planRun> & {
   directory: string; input: Pick<MaaRunInput, 'adbPath' | 'address' | 'windowHandle' | 'agentPython'>
-} | undefined, options: RunOptions, adbServerPort?: number) {
+} | undefined, options: RunOptions, directory: string, work: string, adbServerPort?: number) {
   const request = JSON.stringify({ nativeLibraries: paths.nativeLibraries, job })
   let version: string | undefined
   let failure: string | undefined
   const args = ['-u', '-X', 'utf8', '-c', nativeWorkerSource]
-  const proc = { command: paths.nativePython, args, cwd: job?.directory, env: adbEnvironment(adbServerPort) }
+  const proc = { command: paths.nativePython, args, cwd: directory, env: { ...adbEnvironment(adbServerPort),
+    TMPDIR: work, TEMP: work, TMP: work, PYTHONDONTWRITEBYTECODE: '1' } }
   const execution = { ...options, log(line: string) {
     if (line.startsWith('MAS_MAA_NATIVE_DONE ')) version = line.slice('MAS_MAA_NATIVE_DONE '.length)
     else if (line.startsWith('MAS_MAA_NATIVE_ERROR ')) failure = line.slice('MAS_MAA_NATIVE_ERROR '.length)
@@ -38,12 +39,9 @@ async function invoke(paths: NonNullable<Awaited<ReturnType<typeof nativeRuntime
     if (options.launchProcess) {
       await options.launchProcess({ ...proc, stdin: request }, execution)
     } else {
-      const temp = await mkdtemp(join(tmpdir(), 'masc-maafw-native-'))
-      try {
-        const path = join(temp, 'request.json')
-        await writeFile(path, request, { flag: 'wx', mode: 0o600 })
-        await runProcess({ id: 'maafw-native', adapter: 'maafw', name: 'MaaFramework 原生运行器', ...proc, args: [...args, path] }, execution)
-      } finally { await rm(temp, { recursive: true, force: true }) }
+      const path = join(work, 'request.json')
+      await writeFile(path, request, { flag: 'wx', mode: 0o600 })
+      await runProcess({ id: 'maafw-native', adapter: 'maafw', name: 'MaaFramework 原生运行器', ...proc, args: [...args, path] }, execution)
     }
   } catch (error) {
     options.signal.throwIfAborted()
@@ -53,15 +51,27 @@ async function invoke(paths: NonNullable<Awaited<ReturnType<typeof nativeRuntime
   return version
 }
 
-export async function probeNativeMaa(python: string, libraries: string) {
+export async function probeNativeMaa(python: string, libraries: string, files: PluginFiles) {
   const paths = (await nativeRuntimePaths(python, libraries))!
-  const version = await invoke(paths, undefined, { signal: AbortSignal.timeout(15_000), log: () => {} })
-  return { version, ...paths }
+  const work = await files.work()
+  try {
+    const version = await invoke(paths, undefined, { signal: AbortSignal.timeout(15_000), log: () => {} }, work, work)
+    return { version, ...paths }
+  } finally { await rm(work, { recursive: true, force: true }) }
 }
 
-export async function runMaaSelected(input: MaaRunInput, options: RunOptions) {
+export async function runMaaSelected(input: MaaRunInput, options: RunOptions, files: PluginFiles) {
+  options.signal.throwIfAborted()
+  const directory = await files.data('runtime')
+  const work = await files.work()
+  try {
+    await runProject({ ...input, projectPath: resolve(input.projectPath) }, options, directory, work)
+  } finally { await rm(work, { recursive: true, force: true }) }
+}
+
+async function runProject(input: MaaRunInput, options: RunOptions, directory: string, work: string) {
   const native = await nativeRuntimePaths(input.nativePython, input.nativeLibraries)
-  if (!native) return runMaa(input, options)
+  if (!native) return runMaa(input, options, directory, work)
   const project = await loadProject(input.projectPath)
   const plan = planRun(project, input)
   const nodeAgent = input.agentNodeRoot && await readNodeAgentEnvironment(input.agentNodeRoot, project.directory) || undefined
@@ -69,5 +79,5 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions) {
   await invoke(native, { ...plan, directory: project.directory, input: { adbPath, address, windowHandle, agentPython },
     agents: plan.agents.map(item => bindNodeAgent(item, project.directory, nodeAgent)),
     pretasks: plan.pretasks.map(item => bindNodeAgent(item, project.directory, nodeAgent)),
-  }, options, input.adbServerPort)
+  }, options, directory, work, input.adbServerPort)
 }

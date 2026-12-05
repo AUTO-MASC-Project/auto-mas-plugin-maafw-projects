@@ -7,7 +7,7 @@ import { MaaAgentEnvironments } from './lib/maa/agent-environment.ts'
 import { MaaNodeAgentEnvironments } from './lib/maa/node-agent-environment.ts'
 import { probeNativeMaa } from './shared/maa/native-runtime.ts'
 
-export default function createFeature({ dataDir }: FeatureRuntime): Feature {
+export default function createFeature({ dataDir, files }: FeatureRuntime): Feature {
   const projects = new ManagedMaaProjects(dataDir)
   const environments = new MaaAgentEnvironments(dataDir)
   const nodeEnvironments = new MaaNodeAgentEnvironments(dataDir)
@@ -53,7 +53,7 @@ export default function createFeature({ dataDir }: FeatureRuntime): Feature {
       'maafw.managed.import': async input => current(await projects.importFrom(text(input, 'projectPath', '项目目录'))),
       'maafw.environment.prepare': input => environments.prepare(text(input, 'projectPath', '项目目录')),
       'maafw.environment.prepare-node': input => nodeEnvironments.prepare(text(input, 'projectPath', '项目目录')),
-      'maafw.environment.probe-native': input => probeNativeMaa(text(input, 'nativePython', 'Python'), text(input, 'nativeLibraries', '原生库目录')),
+      'maafw.environment.probe-native': input => probeNativeMaa(text(input, 'nativePython', 'Python'), text(input, 'nativeLibraries', '原生库目录'), files.forPlugin('maafw-projects')),
       'maafw.managed.sync': async input => current(await projects.sync(text(input, 'id', '项目'))),
       'maafw.managed.check-release': input => inspectProjectRelease(projects, text(input, 'id', '项目')),
       'maafw.managed.install-release': async input => current(await installProjectRelease(projects, text(input, 'id', '项目'), text(input, 'sha256', '发行包'))),
