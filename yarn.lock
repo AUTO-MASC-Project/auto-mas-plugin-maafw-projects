@@ -20,7 +20,7 @@ __metadata:
     typescript: "npm:6.0.2"
     unzipper: "npm:0.12.5"
   peerDependencies:
-    "@auto-mas/plugin-sdk": 0.1.1
+    "@auto-mas/plugin-sdk": ~0.1.1
   dependenciesMeta:
     "@maaxyz/maa-node":
       optional: true
@@ -48,7 +48,7 @@ __metadata:
       optional: true
     vue:
       optional: true
-  checksum: 10c0/68c387b44cd8af749b53ec049768e6e0c5c44f04607f784ffcd37a1b655c6bba0ea67cbdd9f89ecf952105f1fe68deed6b3c2629b99499f19362c08b4bbd1293
+  checksum: 10c0/127bc3b2b643f80b672b137f8fd492bad40cdf2ed01520f6b1a3ccf215c87e3b4bf71419c3b15a834dbe13770a821fdd83400be53964018a40b2a98e950febab
   languageName: node
   linkType: hard
 
