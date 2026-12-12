@@ -8,6 +8,9 @@ import { runMaa } from './index.ts'
 import { nativeWorkerSource } from './native-worker-source.ts'
 import { bindNodeAgent, readNodeAgentEnvironment } from './node-agent-path.ts'
 import { loadProject, planRun, type MaaRunInput } from './project.ts'
+import { loadPeriodRecords, markPeriodDone, readPeriodTasks, savePeriodRecords, splitPeriodTasks, type PeriodTasks } from './period.ts'
+import { formatTaskMark, parseTaskMark } from './run-report.ts'
+import { passwordInputs, redact, revealOptions } from './secrets.ts'
 
 const framework = process.platform === 'win32' ? 'MaaFramework.dll' : process.platform === 'darwin' ? 'libMaaFramework.dylib' : 'libMaaFramework.so'
 
@@ -22,7 +25,7 @@ export async function nativeRuntimePaths(python: string | undefined, libraries: 
 }
 
 async function invoke(paths: NonNullable<Awaited<ReturnType<typeof nativeRuntimePaths>>>, job: ReturnType<typeof planRun> & {
-  directory: string; input: Pick<MaaRunInput, 'adbPath' | 'address' | 'windowHandle' | 'agentPython'>
+  directory: string; input: Pick<MaaRunInput, 'adbPath' | 'address' | 'windowHandle' | 'agentPython' | 'adbScreencap' | 'adbInput' | 'win32Screencap' | 'win32Mouse' | 'win32Keyboard'>
 } | undefined, options: RunOptions, directory: string, work: string, adbServerPort?: number) {
   const request = JSON.stringify({ nativeLibraries: paths.nativeLibraries, job })
   let version: string | undefined
@@ -60,13 +63,68 @@ export async function probeNativeMaa(python: string, libraries: string, files: P
   } finally { await rm(work, { recursive: true, force: true }) }
 }
 
-export async function runMaaSelected(input: MaaRunInput, options: RunOptions, files: PluginFiles) {
+export type MaaRunScope = { /** Keeps per account records apart, for example the account id. */ id: string; periodTasks?: PeriodTasks }
+
+function scopeDirectory(id: string) {
+  return `period/${id.replace(/[^\w.-]/gu, '_').slice(0, 80) || 'default'}`
+}
+
+export async function runMaaSelected(input: MaaRunInput, options: RunOptions, files: PluginFiles, scope?: MaaRunScope) {
   options.signal.throwIfAborted()
   const directory = await files.data('runtime')
   const work = await files.work()
+  const revealed = new Set<string>()
+  const safeLog = (line: string) => options.log(redact(line, revealed))
+  let wrapped: RunOptions = { ...options, log: safeLog }
   try {
-    await runProject({ ...input, projectPath: resolve(input.projectPath) }, options, directory, work)
+    let current: MaaRunInput = { ...input, lenient: true, projectPath: resolve(input.projectPath) }
+    const project = await loadProject(current.projectPath)
+    const passwords = passwordInputs((Array.from((project as unknown as { options: Map<string, { inputs?: unknown }> }).options.entries()))
+      .map(([name, option]) => ({ name, inputs: Array.isArray(option.inputs) ? option.inputs as { name: string; password?: boolean }[] : [] })))
+    const limits = scope?.periodTasks ?? readPeriodTasks(undefined)
+    const restricted = limits.daily.length + limits.weekly.length + limits.monthly.length > 0
+    let ids = new Map<string, string>()
+    const records = restricted && scope ? await loadPeriodRecords(await files.data(scopeDirectory(scope.id))) : undefined
+    const plan = planRun(project, current)
+    if (records) {
+      const { run, skipped } = splitPeriodTasks(plan.tasks.map(task => ({ name: task.origin, task })), limits, records)
+      for (const item of skipped) safeLog(formatTaskMark({ s: 'skip', id: item.task.task.name, l: item.task.task.label, m: item.reason, k: 'period' }))
+      if (!run.length) {
+        safeLog('今天要做的周期任务都已完成，本次不再运行。')
+        return
+      }
+      if (skipped.length) {
+        const keep = run.map(item => item.task)
+        current = current.taskQueue ? { ...current, taskQueue: keep.map(task => task.instance ?? { name: task.name }), requiredOptions: undefined }
+          : { ...current, tasks: keep.map(task => task.name), requiredOptions: undefined }
+      }
+    }
+    if (records && scope) {
+      const final = planRun(project, current)
+      ids = new Map(final.tasks.map((task, index) => [`${index + 1}.${task.name}`, task.origin]))
+      const dir = await files.data(scopeDirectory(scope.id))
+      let saving = Promise.resolve()
+      wrapped = { ...wrapped, log(line: string) {
+        safeLog(line)
+        const mark = parseTaskMark(line)
+        const origin = mark?.s === 'done' ? ids.get(mark.id) : undefined
+        if (origin && markPeriodDone(records, limits, origin)) saving = saving.then(() => savePeriodRecords(dir, records)).catch(() => undefined)
+      } }
+      try { await runProject(await reveal(current, files, passwords, revealed), wrapped, directory, work) } finally { await saving }
+      return
+    }
+    await runProject(await reveal(current, files, passwords, revealed), wrapped, directory, work)
   } finally { await rm(work, { recursive: true, force: true }) }
+}
+
+async function reveal(input: MaaRunInput, files: PluginFiles, passwords: ReturnType<typeof passwordInputs>, revealed: Set<string>): Promise<MaaRunInput> {
+  if (!passwords.size) return input
+  return {
+    ...input,
+    options: await revealOptions(files, input.options, passwords, revealed),
+    taskQueue: input.taskQueue && await Promise.all(input.taskQueue.map(async item => item.options
+      ? { ...item, options: await revealOptions(files, item.options, passwords, revealed) } : item)),
+  }
 }
 
 async function runProject(input: MaaRunInput, options: RunOptions, directory: string, work: string) {
@@ -75,8 +133,8 @@ async function runProject(input: MaaRunInput, options: RunOptions, directory: st
   const project = await loadProject(input.projectPath)
   const plan = planRun(project, input)
   const nodeAgent = input.agentNodeRoot && await readNodeAgentEnvironment(input.agentNodeRoot, project.directory) || undefined
-  const { adbPath, address, windowHandle, agentPython } = input
-  await invoke(native, { ...plan, directory: project.directory, input: { adbPath, address, windowHandle, agentPython },
+  const { adbPath, address, windowHandle, agentPython, adbScreencap, adbInput, win32Screencap, win32Mouse, win32Keyboard } = input
+  await invoke(native, { ...plan, directory: project.directory, input: { adbPath, address, windowHandle, agentPython, adbScreencap, adbInput, win32Screencap, win32Mouse, win32Keyboard },
     agents: plan.agents.map(item => bindNodeAgent(item, project.directory, nodeAgent)),
     pretasks: plan.pretasks.map(item => bindNodeAgent(item, project.directory, nodeAgent)),
   }, options, directory, work, input.adbServerPort)

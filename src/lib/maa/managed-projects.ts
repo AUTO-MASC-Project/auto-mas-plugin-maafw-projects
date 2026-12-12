@@ -73,7 +73,31 @@ export class ManagedMaaProjects {
     })
   }
 
-  private async edit(id: string, action: (record: ManagedProject) => Promise<ManagedProject>) {
+  /** Deletes a project copy and every revision. Scripts still pointing at it fail until another path is chosen. */
+  async remove(id: string) {
+    return this.editUnder(id, async record => { await rm(record.path, { recursive: true, force: true }) })
+  }
+
+  /** Keeps the current revision and the newest others, deletes the rest. Returns how many were removed. */
+  async prune(id: string, keep: number) {
+    if (!Number.isInteger(keep) || keep < 1 || keep > 50) throw new Error('保留版本数必须是 1 到 50 的整数')
+    return this.edit<ManagedProject & { removed: number }>(id, async record => {
+      const kept = new Set([record.current, ...record.revisions.filter(item => item.id !== record.current).slice(-(keep - 1)).map(item => item.id)])
+      const dropped = record.revisions.filter(item => !kept.has(item.id))
+      const next = { ...record, revisions: record.revisions.filter(item => kept.has(item.id)) }
+      await this.writeManifest(next)
+      for (const item of dropped) await rm(await managedRevisionPath(record.path, item.id), { recursive: true, force: true })
+      return Object.assign(next, { removed: dropped.length }) as ManagedProject & { removed: number }
+    })
+  }
+
+  private async editUnder(id: string, action: (record: ManagedProject) => Promise<void>) {
+    if (this.editing.has(id)) throw new Error('项目正在同步或恢复')
+    this.editing.add(id)
+    try { await action(await this.get(id)) } finally { this.editing.delete(id) }
+  }
+
+  private async edit<T extends ManagedProject = ManagedProject>(id: string, action: (record: ManagedProject) => Promise<T>) {
     if (this.editing.has(id)) throw new Error('项目正在同步或恢复')
     this.editing.add(id)
     try { return await action(await this.get(id)) } finally { this.editing.delete(id) }

@@ -1,8 +1,11 @@
-import { open, readFile, realpath, stat } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { open, readdir, readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { getNodeValue, parseTree, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
+import { hotkeyPlaceholders, hotkeyValues, resolveHotkey } from './hotkey.ts';
 import { managedRevisionPath, readManagedProject, withinProject } from './managed-project-path.ts';
+import { isSecretToken } from './secrets.ts';
+import type { MaaTaskQueueItem } from './task-queue.ts';
 
 export type MaaOptionValue = string | boolean | string[] | Record<string, string>;
 
@@ -12,6 +15,7 @@ export type MaaRunInput = {
   resource?: string;
   preset?: string;
   tasks?: string[];
+  taskQueue?: MaaTaskQueueItem[];
   options?: Record<string, MaaOptionValue>;
   requiredOptions?: string[];
   adbPath?: string;
@@ -22,6 +26,20 @@ export type MaaRunInput = {
   nativePython?: string;
   nativeLibraries?: string;
   windowHandle?: number;
+  /** Drop stale tasks and option values with a warning instead of failing. Used for real runs, not for saving. */
+  lenient?: boolean;
+  /** Minutes one task may run, 0 for no limit, and per task name overrides. The original defaults to 45. */
+  taskTimeLimit?: number;
+  taskTimeLimits?: Record<string, number>;
+  /** Entries whose failure ends the round, and entries whose failure is not counted. */
+  abortEntries?: string[];
+  nonFatalEntries?: string[];
+  /** ADB capture and input method masks, and Win32 method names, overriding what the project or discovery gives. */
+  adbScreencap?: number;
+  adbInput?: number;
+  win32Screencap?: string;
+  win32Mouse?: string;
+  win32Keyboard?: string;
 };
 
 type JsonObject = Record<string, unknown>;
@@ -29,7 +47,7 @@ type Filter = { controller?: string[]; resource?: string[] };
 type Named = JsonObject & { name: string };
 type Controller = Named & { type: string; attach_resource_path?: string[]; option?: string[] };
 type Resource = Named & Filter & { path: string[]; option?: string[] };
-type Task = Named & Filter & { entry: string; option?: string[] };
+type Task = Named & Filter & { entry: string; option?: string[]; origin?: string };
 type Option = JsonObject & Filter;
 type Agent = { executable: string; args: string[]; identifier?: string };
 type Pretask = Agent & Filter & { name?: string; option?: string[] };
@@ -37,6 +55,7 @@ type PresetItem = { name: string; enabled: boolean; option?: JsonObject };
 type Preset = Named & Filter & { task: PresetItem[]; pretask?: PresetItem[] };
 type Selection = { controller: Controller; resource: Resource };
 type ReadOptions = { confined?: boolean };
+type Warn = (message: string) => void;
 
 type Project = {
   path: string;
@@ -57,6 +76,8 @@ type Project = {
   translate: (value: unknown, fallback?: string) => string | undefined;
   warnings: string[];
 };
+
+const clientVersion = '0.3.0';
 
 function object(value: unknown): JsonObject | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
@@ -100,6 +121,20 @@ function namedObjects(value: unknown, field: string): Named[] {
   });
 }
 
+/** Tasks may repeat a name. Later copies become "name#2" so a queue can address each of them. */
+function uniqueTasks(items: JsonObject[], warnings: string[]): Named[] {
+  const seen = new Map<string, number>();
+  return items.map((item, index) => {
+    const origin = requiredString(item.name, `task[${index}].name`);
+    const count = (seen.get(origin) ?? 0) + 1;
+    seen.set(origin, count);
+    if (count === 1) return { ...item, name: origin };
+    const name = `${origin}#${count}`;
+    if (count === 2) warnings.push(`ProjectInterface 存在同名任务「${origin}」，后续同名任务以「${origin}#N」区分。`);
+    return { ...item, name, origin };
+  });
+}
+
 function filters(item: JsonObject, field: string): Filter {
   return {
     controller: stringList(item.controller, `${field}.controller`),
@@ -128,7 +163,7 @@ async function readInterfaceText(path: string, root?: string): Promise<string> {
 }
 
 async function readObject(path: string, root?: string): Promise<JsonObject> {
-  const contents = (await readInterfaceText(path, root)).replace(/^\uFEFF/, '');
+  const contents = (await readInterfaceText(path, root)).replace(/^﻿/, '');
   const errors: ParseError[] = [];
   const parsed = parseTree(contents, errors, { allowTrailingComma: true });
   const first = errors[0];
@@ -160,6 +195,55 @@ function projectProcesses(value: unknown, field: 'pretask' | 'agent'): Pretask[]
 
 export function projectPath(directory: string, path: string): string {
   return resolve(directory, path.replaceAll('{PROJECT_DIR}', directory));
+}
+
+function globPattern(filter: string): RegExp {
+  let source = '';
+  for (let index = 0; index < filter.length; index++) {
+    const char = filter[index];
+    if (char === '*' && filter[index + 1] === '*') {
+      index += filter[index + 2] === '/' ? 2 : 1;
+      source += filter[index] === '/' ? '(?:.*/)?' : '.*';
+    } else if (char === '*') source += '[^/]*';
+    else if (char === '?') source += '[^/]';
+    else source += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`);
+}
+
+/** scan_select options list the files under scan_dir that match scan_filter (a glob relative to scan_dir). */
+async function scanCases(directory: string, key: string, option: Option, warn: Warn): Promise<Named[]> {
+  const scanDir = string(option.scan_dir);
+  const scanFilter = string(option.scan_filter);
+  if (!scanDir || !scanFilter) {
+    warn(`scan_select 选项 ${key} 需要非空的 scan_dir 与 scan_filter，已按没有可选项处理。`);
+    return [];
+  }
+  const base = projectPath(directory, scanDir);
+  if (!withinProject(directory, base)) {
+    warn(`scan_select 选项 ${key} 的 scan_dir 超出项目目录，已忽略。`);
+    return [];
+  }
+  const pattern = globPattern(scanFilter.replaceAll('\\', '/'));
+  const found: string[] = [];
+  async function walk(folder: string, depth: number) {
+    if (depth > 8 || found.length >= 2000) return;
+    for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) await walk(path, depth + 1);
+      else if (entry.isFile()) {
+        const name = relative(base, path).split(sep).join('/');
+        if (pattern.test(name)) found.push(name);
+      }
+    }
+  }
+  const info = await stat(base).catch(() => undefined);
+  if (!info?.isDirectory()) {
+    warn(`scan_select 选项 ${key} 的目录不存在：${scanDir}，已按没有可选项处理。`);
+    return [];
+  }
+  await walk(base, 0);
+  return found.sort().map(name => ({ name, label: name }));
 }
 
 export async function loadProject(input: string, options: ReadOptions = {}): Promise<Project> {
@@ -226,7 +310,7 @@ export async function loadProject(input: string, options: ReadOptions = {}): Pro
     path: stringList(item.path, `resource ${item.name}.path`) ?? [],
     option: stringList(item.option, `resource ${item.name}.option`),
   }));
-  const tasks: Task[] = namedObjects(fragments.flatMap((fragment) => objects(fragment.task, 'task')), 'task').map((item) => ({
+  const tasks: Task[] = uniqueTasks(fragments.flatMap((fragment) => objects(fragment.task, 'task')), warnings).map((item) => ({
     ...item,
     ...filters(item, `task ${item.name}`),
     entry: requiredString(item.entry, `task ${item.name}.entry`),
@@ -255,6 +339,10 @@ export async function loadProject(input: string, options: ReadOptions = {}): Pro
       projectOptions.set(key, { ...option, ...filters(option, `option ${key}`) });
     }
   }
+  const warnOnce: Warn = message => { if (!warnings.includes(message)) warnings.push(message); };
+  for (const [key, option] of projectOptions) {
+    if (option.type === 'scan_select') option.cases = await scanCases(directory, key, option, warnOnce);
+  }
   return {
     path, directory, name, label: translate(main.label, name) ?? name, version: string(main.version), github: string(main.github),
     controllers, resources, tasks, presets, options: projectOptions, language, translate, warnings,
@@ -266,7 +354,11 @@ export async function loadProject(input: string, options: ReadOptions = {}): Pro
 
 export async function inspectProject(path: string, options?: ReadOptions) {
   const project = await loadProject(path, options);
-  const label = (item: Named) => project.translate(item.label, item.name) ?? item.name;
+  const label = (item: Named & { origin?: string }) => project.translate(item.label, item.origin ?? item.name) ?? item.origin ?? item.name;
+  const description = (item: JsonObject) => {
+    const text = project.translate(item.description);
+    return text && text.length > 4000 ? text.slice(0, 4000) : text;
+  };
   return {
     interfacePath: project.path,
     projectPath: project.directory,
@@ -284,6 +376,11 @@ export async function inspectProject(path: string, options?: ReadOptions) {
     tasks: project.tasks.map((item) => ({
       name: item.name, label: label(item), entry: item.entry, defaultCheck: item.default_check === true,
       controllers: item.controller, resources: item.resource, options: item.option,
+      description: description(item),
+      group: Array.isArray(item.group) ? item.group.filter((entry): entry is string => typeof entry === 'string')
+        .map(entry => project.translate(entry, entry) ?? entry) : undefined,
+      repeatCount: item.repeatable === true && typeof item.repeat_count === 'number' && Number.isInteger(item.repeat_count)
+        ? Math.min(99, Math.max(1, item.repeat_count)) : 1,
     })),
     presets: project.presets.map((item) => ({
       name: item.name, label: label(item), controllers: item.controller, resources: item.resource,
@@ -294,17 +391,25 @@ export async function inspectProject(path: string, options?: ReadOptions) {
       name,
       label: label({ ...option, name }),
       type: string(option.type) ?? 'select',
+      description: description(option),
       controllers: option.controller,
       resources: option.resource,
       defaultCase: Array.isArray(option.default_case) ? stringList(option.default_case, `option ${name}.default_case`) : string(option.default_case),
+      minCount: typeof option.min_count === 'number' ? option.min_count : undefined,
+      maxCount: typeof option.max_count === 'number' ? option.max_count : undefined,
       cases: namedObjects(option.cases, `option ${name}.cases`).map((item) => ({
-        name: item.name, label: label(item), options: stringList(item.option, `option ${name}.${item.name}.option`),
+        name: item.name, label: label(item), description: description(item), options: stringList(item.option, `option ${name}.${item.name}.option`),
       })),
       inputs: namedObjects(option.inputs, `option ${name}.inputs`).map((item) => ({
-        name: item.name, label: label(item), type: string(item.pipeline_type),
+        name: item.name, label: label(item), type: string(item.pipeline_type), description: description(item),
         default: item.password === true ? undefined : string(item.default),
         password: item.password === true, verify: string(item.verify),
+        verifyError: string(item.verify_error) ?? string(item.pattern_msg),
+        inputType: item.input_type === 'file' || item.input_type === 'directory' ? item.input_type : 'text',
       })),
+      hotkeys: Array.isArray(option.hotkeys) ? namedObjects(option.hotkeys, `option ${name}.hotkeys`).map((item) => ({
+        name: item.name, label: label(item), default: string(item.default),
+      })) : [],
     })),
     agentCount: project.agents.length,
     warnings: project.warnings,
@@ -342,6 +447,40 @@ function substitute(template: unknown, values: Map<string, string | number | boo
   return record ? Object.fromEntries(Object.entries(record).map(([key, value]) => [key, substitute(value, values)])) : template;
 }
 
+function templateStrings(value: unknown, into = new Set<string>()): Set<string> {
+  if (typeof value === 'string') into.add(value);
+  else if (Array.isArray(value)) for (const item of value) templateStrings(item, into);
+  else for (const item of Object.values(object(value) ?? {})) templateStrings(item, into);
+  return into;
+}
+
+/** Whole-string placeholders become the typed value, for example a key code. */
+function substituteTyped(template: unknown, values: ReadonlyMap<string, number>): unknown {
+  if (typeof template === 'string') return values.has(template) ? values.get(template) : template;
+  if (Array.isArray(template)) return template.map((item) => substituteTyped(item, values));
+  const record = object(template);
+  return record ? Object.fromEntries(Object.entries(record).map(([key, value]) => [key, substituteTyped(value, values)])) : template;
+}
+
+/** scan_select: a pipeline "attach" entry named after the option, or whose value is "{option}", receives the chosen file. */
+function assignAttach(value: unknown, key: string, chosen: string): unknown {
+  if (Array.isArray(value)) return value.map(item => assignAttach(item, key, chosen));
+  const record = object(value);
+  if (!record) return value;
+  const copy: JsonObject = Object.fromEntries(Object.entries(record).map(([name, item]) => [name, assignAttach(item, key, chosen)]));
+  const attach = object(copy.attach);
+  if (attach) {
+    const placeholder = `{${key}}`;
+    const updated = { ...attach };
+    let changed = false;
+    for (const [name, item] of Object.entries(attach)) {
+      if (name === key || item === placeholder) { updated[name] = chosen; changed = true; }
+    }
+    if (changed) copy.attach = updated;
+  }
+  return copy;
+}
+
 function inputValues(option: Option, key: string, supplied: unknown) {
   const specified = supplied === undefined ? {} : object(supplied);
   if (!specified || Object.values(specified).some((value) => typeof value !== 'string')) {
@@ -355,12 +494,15 @@ function inputValues(option: Option, key: string, supplied: unknown) {
   const raw = new Map<string, string>();
   for (const input of inputs) {
     const provided = Object.hasOwn(specified, input.name) ? specified[input.name] as string : undefined;
-    if (input.password === true && provided) throw new Error(`ProjectInterface option "${key}.${input.name}" requires password storage, which is unavailable.`);
-    const value = input.password === true ? '' : provided ?? string(input.default) ?? '';
+    const value = provided ?? (input.password === true ? '' : string(input.default) ?? '');
+    // A sealed password is revealed only when a run starts. Until then it is checked as a whole, not by its token.
+    const sealed = isSecretToken(value);
     const verify = string(input.verify);
-    if (verify && !new RegExp(verify).test(value)) throw new Error(`ProjectInterface option "${key}" needs a value for "${input.name}".`);
-    if (input.password !== true) raw.set(input.name, value);
-    switch (input.pipeline_type) {
+    if (!sealed && verify && !new RegExp(verify).test(value)) {
+      throw new Error(`ProjectInterface option "${key}" needs a value for "${input.name}"${string(input.verify_error) ? `: ${string(input.verify_error)}` : ''}.`);
+    }
+    raw.set(input.name, value);
+    switch (sealed ? 'string' : input.pipeline_type) {
       case 'int': {
         const converted = /^[-+]?\d+$/.test(value) ? Number(value) : NaN;
         if (!Number.isSafeInteger(converted)) throw new Error(`ProjectInterface option "${key}.${input.name}" requires an integer value.`);
@@ -379,7 +521,59 @@ function inputValues(option: Option, key: string, supplied: unknown) {
   return { raw: Object.fromEntries(raw), values };
 }
 
-function chosenCases(option: Option, key: string, type: 'select' | 'switch' | 'checkbox', supplied: unknown): Named[] {
+function hotkeyOptions(option: Option, key: string, supplied: unknown, selection: Selection, warn: Warn) {
+  const specified = supplied === undefined ? {} : object(supplied);
+  if (!specified || Object.values(specified).some((value) => typeof value !== 'string')) {
+    throw new Error(`ProjectInterface option "${key}" requires a map of hotkey names to key combinations.`);
+  }
+  const items = namedObjects(option.hotkeys, `option ${key}.hotkeys`);
+  for (const name of Object.keys(specified)) {
+    if (!items.some((item) => item.name === name)) throw new Error(`ProjectInterface option "${key}" has unknown hotkey "${name}".`);
+  }
+  const selected = Object.fromEntries(items.map(item => [item.name, (specified[item.name] as string | undefined) ?? string(item.default) ?? '']));
+  if (!option.pipeline_override) return { selected, override: {} as JsonObject };
+  const strings = templateStrings(option.pipeline_override);
+  const controller = selection.controller.type;
+  const typed = new Map<string, number>();
+  for (const item of items) {
+    const allowed = hotkeyPlaceholders(item.name);
+    const referenced = [...strings].filter(text => [...allowed].some(placeholder => text.includes(placeholder)));
+    if (!referenced.length) continue;
+    const bad = referenced.filter(text => !allowed.has(text));
+    if (bad.length) {
+      warn(`快捷键 ${key}.${item.name} 的占位符必须作为完整值使用：${bad.join(', ')}，已跳过该选项。`);
+      return { selected, override: {} as JsonObject };
+    }
+    const fallback = string(item.default) ?? '';
+    const raw = (specified[item.name] as string | undefined) ?? fallback;
+    if (!raw.trim()) {
+      warn(`快捷键 ${key}.${item.name} 没有默认值也未设置，已跳过该选项的 pipeline 覆盖。`);
+      return { selected, override: {} as JsonObject };
+    }
+    const resolveFor = (text: string) => {
+      const values = hotkeyValues(item.name, resolveHotkey(text, controller));
+      const missing = referenced.filter(entry => !values.has(entry));
+      if (missing.length) throw new Error(`快捷键 ${text} 不包含所需修饰键：${missing.join(', ')}`);
+      return values;
+    };
+    let values: Map<string, number> | undefined;
+    try { values = resolveFor(raw); }
+    catch (error) {
+      if (fallback.trim() && fallback !== raw) {
+        try { values = resolveFor(fallback); warn(`快捷键 ${key}.${item.name} 无法使用：${String(error instanceof Error ? error.message : error)}，已改用项目默认键位。`); }
+        catch { values = undefined; }
+      }
+      if (!values) {
+        warn(`快捷键 ${key}.${item.name} 无法使用：${String(error instanceof Error ? error.message : error)}，已跳过该选项。`);
+        return { selected, override: {} as JsonObject };
+      }
+    }
+    for (const [name, code] of values) typed.set(name, code);
+  }
+  return { selected, override: substituteTyped(option.pipeline_override, typed) as JsonObject };
+}
+
+function chosenCases(option: Option, key: string, type: 'select' | 'switch' | 'checkbox' | 'scan_select', supplied: unknown): Named[] {
   const cases = namedObjects(option.cases, `option ${key}.cases`);
   let names: string[];
   if (type === 'checkbox') {
@@ -390,6 +584,7 @@ function chosenCases(option: Option, key: string, type: 'select' | 'switch' | 'c
     names = value as string[] | undefined ?? [];
   } else {
     let name: string;
+    if (type === 'scan_select' && !cases.length) return [];
     if (typeof supplied === 'boolean' && type === 'switch') {
       const pattern = supplied ? /^y(es)?$/i : /^no?$/i;
       const found = cases.find((item) => pattern.test(item.name));
@@ -414,29 +609,51 @@ function chosenCases(option: Option, key: string, type: 'select' | 'switch' | 'c
   return active;
 }
 
-function resolveOptions(project: Project, selection: Selection, keys: string[], overrides: ReadonlyMap<string, unknown>) {
+function resolveOptions(project: Project, selection: Selection, keys: string[], overrides: ReadonlyMap<string, unknown>, lenient: boolean, warn: Warn) {
   const current = new Set<string>();
   const selected = new Map<string, unknown>();
   let override: JsonObject = {};
+  // A stale saved value should not stop a run: fall back to the project's own default and say so.
+  function forgiving<T>(key: string, attempt: (supplied: unknown) => T, supplied: unknown): T {
+    if (!lenient || supplied === undefined) return attempt(supplied);
+    try { return attempt(supplied); }
+    catch (error) {
+      warn(`选项「${key}」的已保存值已失效，已改用项目默认值：${error instanceof Error ? error.message : String(error)}`);
+      return attempt(undefined);
+    }
+  }
   function apply(key: string) {
     const option = project.options.get(key);
-    if (!option) throw new Error(`ProjectInterface references unknown option "${key}".`);
+    if (!option) {
+      if (lenient) { warn(`ProjectInterface 引用了不存在的选项「${key}」，已忽略。`); return; }
+      throw new Error(`ProjectInterface references unknown option "${key}".`);
+    }
     if (!matches(option, selection)) return;
     if (current.has(key)) throw new Error(`Circular ProjectInterface option reference at "${key}".`);
     current.add(key);
     const type = option.type ?? 'select';
     const supplied = overrides.get(key);
     if (type === 'input') {
-      const inputs = inputValues(option, key, supplied);
+      const inputs = forgiving(key, value => inputValues(option, key, value), supplied);
       selected.set(key, inputs.raw);
       override = merge(override, substitute(pipeline(option.pipeline_override, `option ${key}`), inputs.values) as JsonObject);
-    } else if (type === 'select' || type === 'switch' || type === 'checkbox') {
-      const active = chosenCases(option, key, type, supplied);
-      selected.set(key, type === 'checkbox' ? active.map((item) => item.name) : active[0].name);
+    } else if (type === 'hotkey') {
+      const result = forgiving(key, value => hotkeyOptions(option, key, value, selection, warn), supplied);
+      selected.set(key, result.selected);
+      override = merge(override, result.override);
+    } else if (type === 'select' || type === 'switch' || type === 'checkbox' || type === 'scan_select') {
+      const active = forgiving(key, value => chosenCases(option, key, type, value), supplied);
+      selected.set(key, type === 'checkbox' ? active.map((item) => item.name) : active[0]?.name ?? '');
+      if (option.pipeline_override !== undefined) {
+        const own = pipeline(option.pipeline_override, `option ${key}`);
+        override = merge(override, type === 'scan_select' && active[0] ? assignAttach(own, key, active[0].name) as JsonObject : own);
+      }
       for (const item of active) {
         override = merge(override, pipeline(item.pipeline_override, `option ${key}.${item.name}`));
         for (const nested of stringList(item.option, `option ${key}.${item.name}.option`) ?? []) apply(nested);
       }
+    } else if (lenient) {
+      warn(`选项「${key}」的类型「${String(type)}」暂不受支持，已忽略。`);
     } else {
       throw new Error(`ProjectInterface option "${key}" uses unsupported type "${String(type)}".`);
     }
@@ -456,21 +673,20 @@ function translatedSelection(project: Project, item: Named): string {
 }
 
 export function planRun(project: Project, input: MaaRunInput) {
-  const specified = input.options === undefined ? {} : object(input.options);
+  const lenient = input.lenient === true;
+  const warnings = [...project.warnings];
+  const warn: Warn = message => { if (!warnings.includes(message)) warnings.push(message); };
+  const skipped: { name: string; reason: string }[] = [];
+  let specified = input.options === undefined ? {} : object(input.options);
   if (!specified) throw new Error('ProjectInterface options must be an object keyed by option name.');
+  const unknown = Object.keys(specified).filter(key => !project.options.has(key));
+  if (unknown.length && !lenient) throw new Error(`ProjectInterface has unknown option "${unknown[0]}".`);
+  if (unknown.length) {
+    unknown.forEach(key => warn(`已保存的选项「${key}」在当前项目版本中不存在，已忽略。`));
+    specified = Object.fromEntries(Object.entries(specified).filter(([key]) => project.options.has(key)));
+  }
   const overrides = new Map(Object.entries(specified));
-  for (const key of overrides.keys()) {
-    if (!project.options.has(key)) throw new Error(`ProjectInterface has unknown option "${key}".`);
-  }
-  const unapplied = new Set(input.requiredOptions);
-  for (const key of unapplied) {
-    const option = project.options.get(key);
-    const value = object(overrides.get(key));
-    if (option?.type === 'input' && value && namedObjects(option.inputs, `option ${key}.inputs`)
-      .some(field => field.password === true && Object.hasOwn(value, field.name))) {
-      throw new Error('当前版本无法安全保存 MaaFramework 密码选项');
-    }
-  }
+  const unapplied = new Set(input.requiredOptions?.filter(key => !unknown.includes(key)));
   const controller = input.controller === undefined
     ? project.controllers.find((item) => supportsController(item.type))
     : project.controllers.find((item) => item.name === input.controller);
@@ -494,9 +710,13 @@ export function planRun(project: Project, input: MaaRunInput) {
     const task = tasksByName.get(item.name);
     return !task || matches(task, selection);
   });
+  const repeats = (task: Task) => task.repeatable === true && typeof task.repeat_count === 'number' && Number.isInteger(task.repeat_count)
+    ? Math.min(99, Math.max(1, task.repeat_count)) : 1;
   const names = input.tasks ?? presetTasks?.map(task => task.name)
-    ?? project.tasks.filter(task => task.default_check === true && matches(task, selection)).map(task => task.name);
-  if (names.length === 0) throw new Error('No tasks are selected. Choose at least one ProjectInterface task.');
+    ?? project.tasks.filter(task => task.default_check === true && matches(task, selection))
+      .flatMap(task => Array.from({ length: repeats(task) }, () => task.name));
+  const queue: MaaTaskQueueItem[] = input.taskQueue ?? names.map(name => ({ name }));
+  if (queue.length === 0) throw new Error('No tasks are selected. Choose at least one ProjectInterface task.');
   const presetOptions = new Map<string, (JsonObject | undefined)[]>();
   for (const task of presetTasks ?? []) {
     const entries = presetOptions.get(task.name) ?? [];
@@ -505,19 +725,44 @@ export function planRun(project: Project, input: MaaRunInput) {
   }
   const withPreset = (options?: JsonObject) => options ? new Map(Object.entries(merge(options, specified))) : overrides;
   function resolveApplied(keys: string[], values: ReadonlyMap<string, unknown>) {
-    const resolved = resolveOptions(project, selection, keys, values);
+    const resolved = resolveOptions(project, selection, keys, values, lenient, warn);
     for (const name of Object.keys(resolved.selected)) unapplied.delete(name);
     return resolved;
   }
   const sharedKeys = [...project.globalOptions, ...resource.option ?? [], ...controller.option ?? []];
   const sharedOptions = resolveApplied(sharedKeys, overrides).override;
-  const tasks = names.map((name) => {
+  const tasks = queue.flatMap((instance) => {
+    const { name } = instance;
     const task = tasksByName.get(name);
-    if (!task) throw new Error(`Unknown ProjectInterface task "${name}".`);
-    if (!matches(task, selection)) throw new Error(`Task "${name}" cannot run with controller "${controller.name}" and resource "${resource.name}".`);
-    const taskOptions = resolveApplied(task.option ?? [], withPreset(presetOptions.get(name)?.shift())).override;
-    return { name: task.name, entry: task.entry, override: merge(merge(pipeline(task.pipeline_override, `task ${name}`), sharedOptions), taskOptions) };
+    if (!task) {
+      if (!lenient) throw new Error(`Unknown ProjectInterface task "${name}".`);
+      warn(`任务「${name}」在当前项目版本中已不存在，已跳过。`);
+      skipped.push({ name, reason: '任务已失效' });
+      return [];
+    }
+    if (!matches(task, selection)) {
+      if (!lenient) throw new Error(`Task "${name}" cannot run with controller "${controller.name}" and resource "${resource.name}".`);
+      warn(`任务「${name}」不适用于控制器「${controller.name}」与资源「${resource.name}」，已跳过。`);
+      skipped.push({ name, reason: '不适用于当前控制器或资源' });
+      return [];
+    }
+    const defaults = withPreset(presetOptions.get(name)?.shift());
+    const supplied = Object.entries(instance.options ?? {}).filter(([key]) => project.options.has(key) || !lenient);
+    const values = supplied.length ? new Map(Object.entries(merge(Object.fromEntries(defaults), Object.fromEntries(supplied)))) : defaults;
+    const taskOptions = resolveApplied(task.option ?? [], values);
+    const invalid = supplied.map(([key]) => key).filter(key => !Object.hasOwn(taskOptions.selected, key));
+    if (invalid.length) {
+      if (!lenient) throw new Error(`任务「${name}」的选项不适用于当前任务：${invalid.join('、')}`);
+      warn(`任务「${name}」已保存的选项不适用于当前任务，已忽略：${invalid.join('、')}`);
+    }
+    const origin = task.origin ?? task.name;
+    const limit = Object.hasOwn(input.taskTimeLimits ?? {}, origin) ? input.taskTimeLimits![origin] : input.taskTimeLimit ?? 45;
+    return [{ name: task.name, origin, limitMinutes: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 1440) : 0,
+      ...(input.abortEntries?.includes(task.entry) && { abortRound: true }), ...(input.nonFatalEntries?.includes(task.entry) && { nonFatal: true }), label: instance.label || `${project.translate(task.label, task.origin ?? task.name)}${task.origin ? task.name.slice(task.origin.length) : ''}`, entry: task.entry,
+      override: merge(merge(pipeline(task.pipeline_override, `task ${name}`), sharedOptions), taskOptions.override),
+      ...(input.taskQueue && { instance }) }];
   });
+  if (!tasks.length) throw new Error('所有已选任务都无法在当前项目、控制器和资源下运行');
   const presetPretasks = preset?.pretask && new Map(preset.pretask.map(item => [item.name, item]));
   const pretasks = project.pretasks.filter(item => matches(item, selection)
     && (!presetPretasks || item.name && presetPretasks.get(item.name)?.enabled)).map((item) => ({
@@ -526,21 +771,27 @@ export function planRun(project: Project, input: MaaRunInput) {
       ? JSON.stringify(resolveApplied(item.option, withPreset(item.name ? presetPretasks?.get(item.name)?.option : undefined)).selected)
       : undefined,
   }));
-  if (unapplied.size) throw new Error(`账号选项不适用于当前任务、控制器或资源：${[...unapplied].join('、')}`);
+  if (unapplied.size) {
+    const message = `账号选项不适用于当前任务、控制器或资源：${[...unapplied].join('、')}`;
+    if (!lenient) throw new Error(message);
+    warn(message);
+  }
   return {
-    controller, resource, tasks,
+    controller, resource, tasks, skipped,
     resourcePaths: resource.path.map((path) => projectPath(project.directory, path)),
     attachedPaths: (controller.attach_resource_path ?? []).map((path) => projectPath(project.directory, path)),
     agents: project.agents,
     pretasks,
     agentEnvironment: {
-      PI_INTERFACE_VERSION: 'v2.8.1',
+      PI_INTERFACE_VERSION: 'v2.11.0',
       PI_CLIENT_NAME: 'Cordis MAS',
+      PI_CLIENT_VERSION: clientVersion,
       PI_CLIENT_LANGUAGE: project.language ?? 'zh_cn',
       PI_VERSION: project.version ?? '',
+      PI_USER_DATA_DIR: project.directory,
       PI_CONTROLLER: translatedSelection(project, controller),
       PI_RESOURCE: translatedSelection(project, resource),
     },
-    warnings: project.warnings,
+    warnings,
   };
 }

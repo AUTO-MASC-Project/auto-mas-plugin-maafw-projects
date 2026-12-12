@@ -42,11 +42,13 @@ async function boundedJson(response: Response) {
   } finally { await reader.cancel() }
 }
 
-export async function githubProjectAssets(repository: string, load: typeof fetch = fetch, signal = AbortSignal.timeout(15_000)) {
+export async function githubProjectAssets(repository: string, load: typeof fetch = fetch, signal = AbortSignal.timeout(15_000), channel: 'stable' | 'beta' = 'stable') {
   const slug = githubRepository(repository)
-  const response = await load(`https://api.github.com/repos/${slug}/releases/latest`, { signal, redirect: 'error',
+  const response = await load(`https://api.github.com/repos/${slug}/releases${channel === 'beta' ? '?per_page=20' : '/latest'}`, { signal, redirect: 'error',
     headers: { Accept: 'application/vnd.github+json' } })
-  const latest = await boundedJson(response)
+  const body = await boundedJson(response)
+  // Beta follows the newest published release, pre-releases included. Stable only uses GitHub's own "latest".
+  const latest = channel === 'beta' ? (Array.isArray(body) ? body.find(item => item && item.draft !== true) : undefined) : body
   if (typeof latest?.tag_name !== 'string' || !latest.tag_name.trim() || !Array.isArray(latest.assets)) throw new Error('GitHub 未返回可识别的发行数据')
   const tag: string = latest.tag_name
   const assets: Asset[] = []
@@ -64,7 +66,7 @@ export async function githubProjectAssets(repository: string, load: typeof fetch
   return { tag, assets, excluded }
 }
 
-function archiveEntryPath(root: string, raw: string) {
+export function archiveEntryPath(root: string, raw: string) {
   let path = raw.replace(/^\.\//u, '').replace(/\/$/u, '')
   if (!path) return root
   const segments = path.split('/')
@@ -140,7 +142,7 @@ export async function extractProjectArchive(file: string, directory: string) {
   return projectRoot(directory)
 }
 
-async function projectRoot(directory: string) {
+export async function projectRoot(directory: string) {
   const hasInterface = async (path: string) => (await stat(join(path, 'interface.json')).catch(error => {
     if (error.code === 'ENOENT') return undefined
     throw error

@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from importlib.metadata import version
 from pathlib import Path
 
@@ -43,6 +44,16 @@ def methods(enum, value, default):
     return result
 
 
+def mark(state, **fields):
+    say('[MaaTask] ' + json.dumps({'s': state, **fields}, ensure_ascii=False, separators=(',', ':')))
+
+
+def unsigned(value, fallback):
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value & 0xFFFFFFFFFFFFFFFF
+    return fallback
+
+
 def make_controller(job):
     from maa.controller import AdbController, Win32Controller
     from maa.define import MaaWin32ScreencapMethodEnum, MaaWin32InputMethodEnum
@@ -60,8 +71,13 @@ def make_controller(job):
             raise RuntimeError('发现多个 ADB 设备，请选择设备地址')
         if devices:
             device = devices[0]
-            return AdbController(device.adb_path, device.address, device.screencap_methods, device.input_methods, device.config)
+            return AdbController(device.adb_path, device.address, unsigned(selection.get('adbScreencap'), device.screencap_methods),
+                                 unsigned(selection.get('adbInput'), device.input_methods), device.config)
         if adb and address:
+            if selection.get('adbScreencap') is not None or selection.get('adbInput') is not None:
+                from maa.define import MaaAdbScreencapMethodEnum, MaaAdbInputMethodEnum
+                return AdbController(adb, address, unsigned(selection.get('adbScreencap'), MaaAdbScreencapMethodEnum.Default),
+                                     unsigned(selection.get('adbInput'), MaaAdbInputMethodEnum.Default))
             return AdbController(adb, address)
         raise RuntimeError('原生运行器未发现所选 ADB 设备')
 
@@ -84,9 +100,9 @@ def make_controller(job):
         raise RuntimeError('Win32 窗口句柄必须是正整数')
 
     return Win32Controller(handle,
-                           methods(MaaWin32ScreencapMethodEnum, config.get('screencap'), 'Background'),
-                           methods(MaaWin32InputMethodEnum, config.get('mouse'), 'PostMessage'),
-                           methods(MaaWin32InputMethodEnum, config.get('keyboard'), 'PostMessage'))
+                           methods(MaaWin32ScreencapMethodEnum, selection.get('win32Screencap') or config.get('screencap'), 'Background'),
+                           methods(MaaWin32InputMethodEnum, selection.get('win32Mouse') or config.get('mouse'), 'PostMessage'),
+                           methods(MaaWin32InputMethodEnum, selection.get('win32Keyboard') or config.get('keyboard'), 'PostMessage'))
 
 
 def configure_display(controller, definition):
@@ -142,12 +158,52 @@ def run(job, framework_version):
             agents.append((client, process))
             if not client.connect():
                 raise RuntimeError(f'Agent {index} 无法连接')
-        for task in job['tasks']:
+        for item in job.get('skipped', []):
+            mark('skip', id=item['name'], m=item['reason'], k='invalid')
+        failures = []
+        total = len(job['tasks'])
+        for index, task in enumerate(job['tasks'], 1):
+            ident = f"{index}.{task['name']}"
+            fields = {'id': ident, 'l': task.get('label') or task['name'], 'i': index, 'n': total}
+            mark('start', **fields)
             say('开始任务 ' + task['name'])
-            require(tasker.post_task(task['entry'], task['override']), '任务执行失败：' + task['name'])
+            timed_out = []
+            timer = None
+            limit = task.get('limitMinutes') or 0
+            if limit > 0:
+                def stop_task():
+                    timed_out.append(True)
+                    say(f"任务 {task['name']} 超过 {limit} 分钟，正在停止")
+                    try:
+                        tasker.post_stop().wait()
+                    except Exception as error:
+                        say('停止任务失败：' + str(error))
+                timer = threading.Timer(limit * 60, stop_task)
+                timer.daemon = True
+                timer.start()
+            try:
+                succeeded = tasker.post_task(task['entry'], task['override']).wait().succeeded
+            finally:
+                if timer:
+                    timer.cancel()
             if any(process.poll() is not None for _, process in agents):
                 raise RuntimeError('Agent 提前退出')
-            say('完成任务 ' + task['name'])
+            if succeeded and not timed_out:
+                mark('done', **fields)
+                say('完成任务 ' + task['name'])
+                continue
+            if timed_out:
+                mark('timeout', m=f'{limit} 分钟', **fields)
+            else:
+                mark('fail', **fields)
+            if not task.get('nonFatal'):
+                failures.append(task['name'])
+            if task.get('abortRound') or (timed_out and index == 1):
+                say('任务 ' + task['name'] + ' 结束本轮')
+                break
+            say('任务 ' + task['name'] + ' 失败，继续后续任务')
+        if failures:
+            raise RuntimeError('任务执行失败：' + '、'.join(failures[:5]))
     finally:
         for client, process in reversed(agents):
             try:

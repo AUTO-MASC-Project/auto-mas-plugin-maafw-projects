@@ -6,6 +6,7 @@ import { loadProject, planRun, projectPath } from './project.ts';
 import type { MaaRunInput } from './project.ts';
 import { bindNodeAgent, readNodeAgentEnvironment } from './node-agent-path.ts';
 import { isPythonCommand, readLines, terminateTree } from './process.ts';
+import { formatTaskMark } from './run-report.ts';
 
 type WorkerRequest = { type: 'run'; input: MaaRunInput } | { type: 'stop' };
 type ProjectCommand = { executable: string; args: string[] };
@@ -124,6 +125,12 @@ function winMethod(table: Record<string, string>, value: unknown, fallback: stri
   return result.toString();
 }
 
+/** The original passes signed masks (for example -57). The framework wants the unsigned 64 bit value. */
+function mask(value: number | undefined, fallback: string): string {
+  if (value === undefined || !Number.isSafeInteger(value)) return fallback;
+  return BigInt.asUintN(64, BigInt(value)).toString();
+}
+
 function setDisplay(controller: maa.Controller, config: ControllerPlan): void {
   if (config.display_raw === true) controller.screenshot_use_raw_size = true;
   else if (Array.isArray(config.display_expand) && config.display_expand.length === 2 && config.display_expand.every((part) => Number.isInteger(part) && part > 0)) {
@@ -147,11 +154,12 @@ async function makeController(sdk: typeof maa, definition: ControllerPlan, input
     if (device) {
       const [, adbPath, address, screencap, inputMethod, config] = device;
       log(`ADB device ${address}`);
-      return new sdk.AdbController(adbPath, address, screencap, inputMethod, config);
+      return new sdk.AdbController(adbPath, address, mask(input.adbScreencap, screencap) as typeof screencap, mask(input.adbInput, inputMethod) as typeof inputMethod, config);
     }
     if (!input.address || !adb) throw new Error('No matching ADB device was discovered. Connect a device or set both its ADB executable and address.');
     log(`ADB device ${input.address}`);
-    return new sdk.AdbController(adb, input.address, sdk.AdbScreencapMethod.Default, sdk.AdbInputMethod.Default, '{}');
+    return new sdk.AdbController(adb, input.address, mask(input.adbScreencap, sdk.AdbScreencapMethod.Default) as typeof sdk.AdbScreencapMethod.Default,
+      mask(input.adbInput, sdk.AdbInputMethod.Default) as typeof sdk.AdbInputMethod.Default, '{}');
   }
 
   if (!sdk.Win32Controller || !sdk.Win32ScreencapMethod || !sdk.Win32InputMethod) throw new Error('This MaaFramework SDK build lacks Win32 support.');
@@ -173,9 +181,9 @@ async function makeController(sdk: typeof maa, definition: ControllerPlan, input
   log(`Win32 window ${handle}`);
   return new sdk.Win32Controller(
     handle,
-    winMethod(sdk.Win32ScreencapMethod, config.screencap, 'Background', true),
-    winMethod(sdk.Win32InputMethod, config.mouse, 'PostMessage'),
-    winMethod(sdk.Win32InputMethod, config.keyboard, 'PostMessage'),
+    winMethod(sdk.Win32ScreencapMethod, input.win32Screencap || config.screencap, 'Background', true),
+    winMethod(sdk.Win32InputMethod, input.win32Mouse || config.mouse, 'PostMessage'),
+    winMethod(sdk.Win32InputMethod, input.win32Keyboard || config.keyboard, 'PostMessage'),
   );
 }
 
@@ -278,14 +286,45 @@ async function execute(input: MaaRunInput): Promise<void> {
       client.timeout = '30000';
     }
 
-    for (const task of plan.tasks) {
+    for (const item of plan.skipped) log(formatTaskMark({ s: 'skip', id: item.name, m: item.reason, k: 'invalid' }));
+    const failures: string[] = [];
+    const total = plan.tasks.length;
+    for (const [index, task] of plan.tasks.entries()) {
       signal.throwIfAborted();
       if (agentError) throw agentError;
+      const id = `${index + 1}.${task.name}`;
+      const mark = { id, l: task.label, i: index + 1, n: total };
+      log(formatTaskMark({ s: 'start', ...mark }));
       log(`Starting ${task.name} (${task.entry})`);
-      taskOperation = requireSuccess(tasker.post_task(task.entry, task.override), `MaaFramework task ${task.name} failed.`);
-      await Promise.race([taskOperation, unexpectedExit.promise]);
-      log(`Completed ${task.name}`);
+      const job = tasker.post_task(task.entry, task.override);
+      taskOperation = job.wait().then(() => undefined);
+      let timedOut = false;
+      const timer = task.limitMinutes > 0 ? setTimeout(() => {
+        timedOut = true;
+        log(`Task ${task.name} exceeded ${task.limitMinutes} minutes. Stopping it.`);
+        try { void tasker?.post_stop().wait().catch(() => undefined); } catch (error) { log(`MaaFramework stop request failed: ${String(error)}`); }
+      }, task.limitMinutes * 60_000) : undefined;
+      let succeeded = false;
+      try {
+        succeeded = (await Promise.race([job.wait(), unexpectedExit.promise])).succeeded;
+      } finally { clearTimeout(timer); }
+      signal.throwIfAborted();
+      if (succeeded && !timedOut) {
+        log(formatTaskMark({ s: 'done', ...mark }));
+        log(`Completed ${task.name}`);
+        continue;
+      }
+      const reason = timedOut ? `${task.limitMinutes} 分钟` : undefined;
+      log(formatTaskMark({ s: timedOut ? 'timeout' : 'fail', ...mark, ...(reason && { m: reason }) }));
+      if (!task.nonFatal) failures.push(task.name);
+      else log(`Task ${task.name} failed. It does not count against the run.`);
+      if (task.abortRound || timedOut && index === 0) {
+        log(`Task ${task.name} ended the round.`);
+        break;
+      }
+      log(`Task ${task.name} failed. Continuing with the next task.`);
     }
+    if (failures.length) throw new Error(`MaaFramework task ${failures.slice(0, 5).join(', ')} failed${failures.length > 5 ? ` and ${failures.length - 5} more` : ''}.`);
   } catch (error) {
     if (activeTasker?.running) stop();
     throw error;
