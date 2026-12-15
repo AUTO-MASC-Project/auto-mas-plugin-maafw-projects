@@ -45,15 +45,15 @@
       "schemastery": "~3.18.0",
       "tar": "~7.5.23",
       "unzipper": "~0.12.5",
-      "@auto-mas/plugin-sdk": "~0.1.1"
+      "@auto-mas/plugin-sdk": "~0.1.4"
     },
     "optionalHostDependencies": [
       "@maaxyz/maa-node"
     ]
   },
   "peerDependencies": {
-    "@auto-mas/plugin-sdk": "~0.1.1",
-    "@auto-mas/runtime": "^0.11.1"
+    "@auto-mas/plugin-sdk": "~0.1.4",
+    "@auto-mas/runtime": "^0.11.5"
   },
   "optionalDependencies": {
     "@maaxyz/maa-node": "5.16.1"
