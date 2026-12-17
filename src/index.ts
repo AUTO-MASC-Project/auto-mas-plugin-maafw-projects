@@ -2,7 +2,7 @@ import { field, text, ui } from '@auto-mas/plugin-sdk/server/features'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { ManagedMaaProjects } from './lib/maa/managed-projects.ts'
-import { inspectProjectRelease, installProjectRelease } from './lib/maa/release-projects.ts'
+import { inspectProjectRelease, installProjectRelease, redirectHosts } from './lib/maa/release-projects.ts'
 import { checkManagedProject, createProjectsService, updateManagedProject } from './lib/maa/update-source.ts'
 import type { MaaUpdateOptions, MaaUpdateProgress } from './lib/maa/auto-update-api.ts'
 import { MaaAgentEnvironments } from './lib/maa/agent-environment.ts'
@@ -31,7 +31,24 @@ export default function createFeature({ dataDir, files }: FeatureRuntime): Featu
     }
     const current = (item: Awaited<ReturnType<typeof projects.get>>) => ({ id: item.id, name: item.label, path: item.path,
       version: item.revisions.find(revision => revision.id === item.current)?.version ?? '项目未声明版本' })
-    ui(ctx).panel(ctx, 'maafw-projects', [
+    const registry = ui(ctx)
+    // The panel registers no access, so its operations fall back to system.manage; the option sources keep that guard.
+    const access = { capability: 'system.manage' } as const
+    // Project copies live in the plugin's own store and change with every import, sync and install.
+    registry.optionSource(ctx, 'maafw.managed.options', { cache: false, access,
+      resolve: async () => (await projects.list()).map(item => ({ value: item.id, label: item.label })) })
+    registry.optionSource(ctx, 'maafw.managed.revisions', { cache: false, access,
+      resolve: async ({ values }) => (await projects.get(text(values, 'id', '项目'))).revisions.toReversed()
+        .map(item => ({ value: item.id, label: `${item.version || '未声明版本'} · ${item.created.replace('T', ' ').slice(0, 19)}` })) })
+    // Immediate cloud source: installing re-queries GitHub with the same client and only accepts an asset from that list.
+    registry.optionSource(ctx, 'maafw.managed.release-assets', { cache: false, access, cloud: ['api.github.com', ...redirectHosts],
+      resolve: async ({ values, signal }) => {
+        const release = await inspectProjectRelease(projects, text(values, 'id', '项目'), signal)
+        return release.assets.map(asset => ({ value: asset.sha256, label: `${release.tag} · ${asset.name}` }))
+      } }, [{ kind: 'option.cloud', scope: ['maafw.managed.release-assets'],
+      summary: '安装 GitHub 项目完整包时，发行包列表从 GitHub 实时查询',
+      reason: '发行包列表必须与随后安装时校验的列表来自同一次 GitHub 查询' }])
+    registry.panel(ctx, 'maafw-projects', [
       { type: 'form', title: '预览 ProjectInterface 项目', action: 'maafw.inspect', result: true,
         fields: [directory] },
       { type: 'table', title: '项目副本', query: 'maafw.managed.list', columns: [
@@ -67,13 +84,6 @@ export default function createFeature({ dataDir, files }: FeatureRuntime): Featu
     ], {
       'maafw.inspect': inspect,
       'maafw.managed.list': async () => (await projects.list()).map(current),
-      'maafw.managed.options': async () => (await projects.list()).map(item => ({ value: item.id, label: item.label })),
-      'maafw.managed.revisions': async input => (await projects.get(text(input, 'id', '项目'))).revisions.toReversed()
-        .map(item => ({ value: item.id, label: `${item.version || '未声明版本'} · ${item.created.replace('T', ' ').slice(0, 19)}` })),
-      'maafw.managed.release-assets': async input => {
-        const release = await inspectProjectRelease(projects, text(input, 'id', '项目'))
-        return release.assets.map(asset => ({ value: asset.sha256, label: `${release.tag} · ${asset.name}` }))
-      },
     }, {
       'maafw.inspect': inspect,
       'maafw.managed.import': async input => current(await projects.importFrom(text(input, 'projectPath', '项目目录'))),

@@ -13,7 +13,7 @@ type Asset = { name: string; url: string; size: number; sha256: string; platform
 const maximumDownload = 1024 ** 3
 const maximumExpansion = 4 * 1024 ** 3
 const assetName = /^[a-z0-9][\w .-]{0,100}\.(?:zip|tar\.gz)$/iu
-const redirectHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'])
+export const redirectHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'])
 
 function githubRepository(raw: string) {
   let url: URL
@@ -157,10 +157,10 @@ export async function projectRoot(directory: string) {
   return candidates[0]
 }
 
-export async function inspectProjectRelease(projects: ManagedMaaProjects, id: string) {
+export async function inspectProjectRelease(projects: ManagedMaaProjects, id: string, signal?: AbortSignal) {
   const record = await projects.get(id)
   const preview = await inspectProject(record.path)
-  const latest = await githubProjectAssets(preview.github ?? '')
+  const latest = await githubProjectAssets(preview.github ?? '', fetch, signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : undefined)
   return { current: preview.version, ...latest }
 }
 
