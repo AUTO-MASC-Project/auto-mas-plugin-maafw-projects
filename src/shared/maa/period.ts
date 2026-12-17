@@ -1,8 +1,9 @@
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { GameDay } from '@auto-mas/plugin-sdk/server/game-clock'
 
 /**
- * "Run once per day, week or month" tasks. A day starts at 04:00 China time (UTC+4 midnight), like the original.
+ * "Run once per day, week or month" tasks, counted by the run's game day (docs/contracts/plans.md §2.8).
  * Records live in the account's private plugin directory: { daily: { task: '2026-01-31' }, weekly: {...}, monthly: {...} }.
  */
 export type PeriodTasks = { daily: string[]; weekly: string[]; monthly: string[] }
@@ -12,16 +13,8 @@ export type PeriodRecords = Record<Period, Record<string, string>>
 const periods: Period[] = ['daily', 'weekly', 'monthly']
 const file = 'period-tasks.json'
 
-export function periodKeys(now = new Date()): Record<Period, string> {
-  const shifted = new Date(now.getTime() + 4 * 3600_000)
-  const day = shifted.toISOString().slice(0, 10)
-  // ISO 8601 week: the week belongs to the year of its Thursday.
-  const date = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()))
-  const weekday = date.getUTCDay() || 7
-  date.setUTCDate(date.getUTCDate() + 4 - weekday)
-  const year = date.getUTCFullYear()
-  const week = Math.ceil(((date.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7)
-  return { daily: day, weekly: `${year}-W${String(week).padStart(2, '0')}`, monthly: day.slice(0, 7) }
+export function periodKeys(day: Pick<GameDay, 'date' | 'week' | 'month'>): Record<Period, string> {
+  return { daily: day.date, weekly: day.week, monthly: day.month }
 }
 
 export function readPeriodTasks(value: unknown): PeriodTasks {
@@ -55,8 +48,8 @@ export async function savePeriodRecords(directory: string, records: PeriodRecord
 export type PeriodPlanTask = { name: string }
 
 /** Splits planned tasks into those to run and those already done this period. A task listed twice runs once per round. */
-export function splitPeriodTasks<T extends PeriodPlanTask>(tasks: readonly T[], limits: PeriodTasks, records: PeriodRecords, now = new Date()) {
-  const keys = periodKeys(now)
+export function splitPeriodTasks<T extends PeriodPlanTask>(tasks: readonly T[], limits: PeriodTasks, records: PeriodRecords, day: GameDay) {
+  const keys = periodKeys(day)
   const seen = new Set<string>()
   const run: T[] = []
   const skipped: { task: T; reason: string }[] = []
@@ -74,8 +67,8 @@ export function splitPeriodTasks<T extends PeriodPlanTask>(tasks: readonly T[], 
 }
 
 /** Records tasks as done now, only for the periods that restrict them. */
-export function markPeriodDone(records: PeriodRecords, limits: PeriodTasks, task: string, now = new Date()): boolean {
-  const keys = periodKeys(now)
+export function markPeriodDone(records: PeriodRecords, limits: PeriodTasks, task: string, day: GameDay): boolean {
+  const keys = periodKeys(day)
   let changed = false
   for (const period of periods) {
     if (limits[period].includes(task) && records[period][task] !== keys[period]) { records[period][task] = keys[period]; changed = true }

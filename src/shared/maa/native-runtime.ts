@@ -1,4 +1,5 @@
 import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
+import type { GameDay } from '@auto-mas/plugin-sdk/server/game-clock'
 import { realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { runProcess } from '@auto-mas/plugin-sdk/server/execution'
@@ -63,7 +64,13 @@ export async function probeNativeMaa(python: string, libraries: string, files: P
   } finally { await rm(work, { recursive: true, force: true }) }
 }
 
-export type MaaRunScope = { /** Keeps per account records apart, for example the account id. */ id: string; periodTasks?: PeriodTasks }
+export type MaaRunScope = {
+  /** Keeps per account records apart, for example the account id. */
+  id: string
+  periodTasks?: PeriodTasks
+  /** The run's game day (`script.day`), which decides the daily, weekly and monthly periods. */
+  day: GameDay
+}
 
 function scopeDirectory(id: string) {
   return `period/${id.replace(/[^\w.-]/gu, '_').slice(0, 80) || 'default'}`
@@ -86,8 +93,8 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions, fi
     let ids = new Map<string, string>()
     const records = restricted && scope ? await loadPeriodRecords(await files.data(scopeDirectory(scope.id))) : undefined
     const plan = planRun(project, current)
-    if (records) {
-      const { run, skipped } = splitPeriodTasks(plan.tasks.map(task => ({ name: task.origin, task })), limits, records)
+    if (records && scope) {
+      const { run, skipped } = splitPeriodTasks(plan.tasks.map(task => ({ name: task.origin, task })), limits, records, scope.day)
       for (const item of skipped) safeLog(formatTaskMark({ s: 'skip', id: item.task.task.name, l: item.task.task.label, m: item.reason, k: 'period' }))
       if (!run.length) {
         safeLog('今天要做的周期任务都已完成，本次不再运行。')
@@ -108,7 +115,7 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions, fi
         safeLog(line)
         const mark = parseTaskMark(line)
         const origin = mark?.s === 'done' ? ids.get(mark.id) : undefined
-        if (origin && markPeriodDone(records, limits, origin)) saving = saving.then(() => savePeriodRecords(dir, records)).catch(() => undefined)
+        if (origin && markPeriodDone(records, limits, origin, scope.day)) saving = saving.then(() => savePeriodRecords(dir, records)).catch(() => undefined)
       } }
       try { await runProject(await reveal(current, files, passwords, revealed), wrapped, directory, work) } finally { await saving }
       return
