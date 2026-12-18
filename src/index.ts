@@ -19,7 +19,7 @@ async function interfaceMeta(directory: string) {
   const source = await readFile(join(directory, 'interface.json'), 'utf8')
   const document = parseJsonc(source.replace(/^﻿/u, '')) as Record<string, unknown> | undefined
   const value = (key: string) => typeof document?.[key] === 'string' && (document[key] as string).trim() ? (document[key] as string).trim() : undefined
-  return { rid: value('mirrorchyan_rid'), github: value('github') }
+  return { rid: value('mirrorchyan_rid'), github: value('github'), multiplatform: document?.mirrorchyan_multiplatform }
 }
 
 /** `owner/name` of a GitHub URL or slug. */
@@ -50,16 +50,22 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
       const project = await inspectProject(path)
       return { version: project.version, name: project.label }
     },
-    // MaaFramework projects publish one package per system to Mirror酱, named by interface.json.
+    // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
+    // `mirrorchyan_multiplatform: false` publishes one package for every system.
     async mirrorchyan(installation) {
-      const { rid } = await interfaceMeta(installation.path)
-      return rid ? { rid, platform: hostMirrorPlatform() } : undefined
+      const { rid, multiplatform } = await interfaceMeta(installation.path)
+      return rid ? { rid, ...multiplatform === false ? {} : { platform: hostMirrorPlatform() } } : undefined
     },
     async github(installation): Promise<GithubResource | undefined> {
       const slug = repository((await interfaceMeta(installation.path)).github)
       return slug ? { repository: slug, asset: hostAsset } : undefined
     },
     compareVersions: compareMirrorVersions,
+    // Projects that can be installed from scratch. Each package carries its own interface.json, which then drives updates.
+    catalog: [
+      { id: 'm9a', label: 'M9A', description: '重返未来：1999 小助手',
+        mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: { repository: 'MAA1999/M9A', asset: hostAsset } },
+    ],
     // Users' own settings and diagnostics written inside the project folder.
     preserve: ['config', 'debug', 'cache'],
     actions: [
