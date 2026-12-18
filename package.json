@@ -39,7 +39,7 @@
     "id": "maafw-projects",
     "abi": 1,
     "hostDependencies": {
-      "@maaxyz/maa-node": "5.16.1",
+      "@maaxyz/maa-node": "=5.16.1",
       "cordis": "4.0.0-rc.13",
       "jsonc-parser": "~3.3.1",
       "schemastery": "~3.18.0",
