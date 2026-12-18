@@ -2,9 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { runProcess } from '@auto-mas/plugin-sdk/server/execution'
-import { projectIdPattern, withinProject } from '../../shared/maa/managed-project-path.ts'
+import { withinProject } from '../../shared/maa/path-scope.ts'
 import { isPythonCommand } from '../../shared/maa/process.ts'
 import { loadProject, projectPath } from '../../shared/maa/project.ts'
+
+/** Generation ids of prepared environments. */
+const generationPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/u
 
 type Environment = { key: string; project: string; python: string; prepared: string }
 type Invocation = { cwd: string; env: Record<string, string> }
@@ -89,7 +92,7 @@ export class MaaAgentEnvironments {
     })
     if (previous !== undefined) {
       const generation = previous?.generation
-      if (typeof generation !== 'string' || !projectIdPattern.test(generation) || typeof previous?.prepared !== 'string') {
+      if (typeof generation !== 'string' || !generationPattern.test(generation) || typeof previous?.prepared !== 'string') {
         throw new Error('Agent 环境记录已损坏')
       }
       const python = venvPython(join(base, generation, 'venv'))

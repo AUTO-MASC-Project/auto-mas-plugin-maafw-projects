@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
-import { withinProject } from './managed-project-path.ts'
+import { withinProject } from './path-scope.ts'
 import { isNodeCommand } from './process.ts'
 
 export const nodeAgentManifest = '.automasc-maafw-node-agent.json'
@@ -33,7 +33,7 @@ export async function readNodeAgentEnvironment(path: string, projectDirectory: s
   const record = await readFile(join(directory, nodeAgentManifest), 'utf8').then(JSON.parse, () => undefined)
   if (record?.schema !== 1 || typeof record.source !== 'string' || typeof record.packageRoot !== 'string' ||
     typeof record.lock !== 'string' || typeof record.node !== 'string' || !isAbsolute(record.node)) {
-    throw new Error('请选择在项目管理中准备的 Node Agent 环境')
+    throw new Error('请选择在「脚本程序」页准备的 Node Agent 环境')
   }
   const source = await realpath(projectDirectory)
   if (record.source !== source) throw new Error('Node Agent 环境属于不同项目或版本，请为当前版本重新准备')

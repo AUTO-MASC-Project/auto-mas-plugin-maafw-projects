@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { getNodeValue, parseTree, printParseErrorCode } from 'jsonc-parser';
 import type { ParseError } from 'jsonc-parser';
 import { hotkeyPlaceholders, hotkeyValues, resolveHotkey } from './hotkey.ts';
-import { managedRevisionPath, readManagedProject, withinProject } from './managed-project-path.ts';
+import { withinProject } from './path-scope.ts';
 import { isSecretToken } from './secrets.ts';
 import type { MaaTaskQueueItem } from './task-queue.ts';
 
@@ -246,21 +246,22 @@ async function scanCases(directory: string, key: string, option: Option, warn: W
   return found.sort().map(name => ({ name, label: name }));
 }
 
-export async function loadProject(input: string, options: ReadOptions = {}): Promise<Project> {
+/** The interface.json of `input`: a project folder or the interface file itself. */
+async function locateInterface(input: string): Promise<string> {
   if (!input.trim()) throw new Error('A MaaFramework project directory or interface file is required.');
   const providedPath = resolve(input);
-  const directoryInput = (await stat(providedPath)).isDirectory();
-  const managed = directoryInput && !options.confined ? await readManagedProject(providedPath) : undefined;
-  const path = directoryInput
-    ? join(managed ? await managedRevisionPath(providedPath, managed.current) : providedPath, 'interface.json')
-    : providedPath;
+  return (await stat(providedPath)).isDirectory() ? join(providedPath, 'interface.json') : providedPath;
+}
+
+/** The main interface document and the fragments it imports, with the canonical path of each file read. */
+async function readInterfaces(path: string, root?: string) {
   const directory = dirname(path);
   const mainCanonical = await realpath(path);
-  const root = options.confined ? await realpath(directory) : undefined;
   const main = await readObject(mainCanonical, root);
   if (main.interface_version !== 2) throw new Error(`${path}: ProjectInterface version 2 is required.`);
 
   const fragments = [main];
+  const files = [mainCanonical];
   const loaded = new Set([mainCanonical]);
   const visiting = new Set([mainCanonical]);
   async function readFragments(document: JsonObject) {
@@ -272,23 +273,46 @@ export async function loadProject(input: string, options: ReadOptions = {}): Pro
       visiting.add(canonical);
       const fragment = await readObject(canonical, root);
       fragments.push(fragment);
+      files.push(canonical);
       await readFragments(fragment);
       visiting.delete(canonical);
       loaded.add(canonical);
     }
   }
   await readFragments(main);
+  return { main, fragments, files };
+}
 
-  const warnings: string[] = [];
+function translationFile(directory: string, main: JsonObject) {
   const languages = object(main.languages) ?? {};
   const language = ['zh_cn', 'en_us', ...Object.keys(languages)].find((key) => string(languages[key]));
+  return language ? { language, path: projectPath(directory, String(languages[language])) } : undefined;
+}
+
+/** The files loadProject reads for `input`: interface.json, its imports and the translation file. Option source caches watch them. */
+export async function interfaceFiles(input: string): Promise<string[]> {
+  const path = await locateInterface(input);
+  const { main, files } = await readInterfaces(path);
+  const translation = translationFile(dirname(path), main);
+  return [...files, ...(translation ? [translation.path] : [])];
+}
+
+export async function loadProject(input: string, options: ReadOptions = {}): Promise<Project> {
+  const path = await locateInterface(input);
+  const directory = dirname(path);
+  const root = options.confined ? await realpath(directory) : undefined;
+  const { main, fragments } = await readInterfaces(path, root);
+
+  const warnings: string[] = [];
+  const translation = translationFile(directory, main);
+  const language = translation?.language;
   let translations: JsonObject = {};
-  if (language) {
+  if (translation) {
     try {
-      const file = await realpath(projectPath(directory, String(languages[language])));
+      const file = await realpath(translation.path);
       translations = await readObject(file, root);
     } catch (error) {
-      warnings.push(`Could not load the ${language} ProjectInterface translations: ${String(error)}`);
+      warnings.push(`Could not load the ${translation.language} ProjectInterface translations: ${String(error)}`);
     }
   }
   function translate(value: unknown, fallback?: string) {

@@ -4,7 +4,7 @@
     "type": "git",
     "url": "git+https://github.com/AUTO-MASC-Project/auto-mas-plugin-maafw-projects.git"
   },
-  "version": "0.2.6",
+  "version": "0.3.0",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.js",
@@ -26,13 +26,13 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS maafw-projects Cordis component",
+  "description": "AUTO-MAS MaaFramework project program type",
   "mas": {
     "hidden": false,
     "category": "game-management",
     "description": {
-      "zh": "导入和更新 MaaFramework 项目并切换历史版本",
-      "en": "Import and update MaaFramework projects and switch between versions"
+      "zh": "识别和更新 MaaFramework 项目，准备 Agent 运行环境",
+      "en": "Recognize and update MaaFramework projects and prepare Agent environments"
     }
   },
   "autoMas": {
@@ -43,17 +43,15 @@
       "cordis": "4.0.0-rc.13",
       "jsonc-parser": "~3.3.1",
       "schemastery": "~3.18.0",
-      "tar": "~7.5.23",
-      "unzipper": "~0.12.5",
-      "@auto-mas/plugin-sdk": "~0.1.6"
+      "@auto-mas/plugin-sdk": "~0.1.8"
     },
     "optionalHostDependencies": [
       "@maaxyz/maa-node"
     ]
   },
   "peerDependencies": {
-    "@auto-mas/plugin-sdk": "~0.1.6",
-    "@auto-mas/runtime": "^0.11.6"
+    "@auto-mas/plugin-sdk": "~0.1.8",
+    "@auto-mas/runtime": "^0.11.8"
   },
   "optionalDependencies": {
     "@maaxyz/maa-node": "5.16.1"

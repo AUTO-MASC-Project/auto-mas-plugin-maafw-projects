@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { adbEnvironment } from '@auto-mas/plugin-sdk/server/emulator-managers';
+import { adbEnvironment } from '@auto-mas/plugin-sdk/server/environment';
 import { readLines, terminateTree } from './process.ts';
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle';
 import type { MaaRunInput } from './project.ts';
