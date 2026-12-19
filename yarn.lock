@@ -20,8 +20,8 @@ __metadata:
     typescript: "npm:6.0.2"
     unzipper: "npm:0.12.5"
   peerDependencies:
-    "@auto-mas/plugin-sdk": ~0.1.6
-    "@auto-mas/runtime": ^0.11.6
+    "@auto-mas/plugin-sdk": ~0.2.0
+    "@auto-mas/runtime": ^0.12.0
   dependenciesMeta:
     "@maaxyz/maa-node":
       optional: true
