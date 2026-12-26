@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from 'cordis'
 import { parse as parseJsonc } from 'jsonc-parser'
-import type { Environment, GithubResource, InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
+import { releaseUpdater, type Environment, type GithubResource, type InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
 import { field, text, ui } from '@auto-mas/plugin-sdk/server/features'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { compareMirrorVersions, hostMirrorPlatform } from '@auto-mas/plugin-sdk/server/mirrorchyan'
@@ -50,24 +50,26 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
       const project = await inspectProject(path)
       return { version: project.version, name: project.label }
     },
-    // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
-    // `mirrorchyan_multiplatform: false` publishes one package for every system.
-    async mirrorchyan(installation) {
-      const { rid, multiplatform } = await interfaceMeta(installation.path)
-      return rid ? { rid, ...multiplatform === false ? {} : { platform: hostMirrorPlatform() } } : undefined
-    },
-    async github(installation): Promise<GithubResource | undefined> {
-      const slug = repository((await interfaceMeta(installation.path)).github)
-      return slug ? { repository: slug, asset: hostAsset } : undefined
-    },
-    compareVersions: compareMirrorVersions,
     // Projects that can be installed from scratch. Each package carries its own interface.json, which then drives updates.
     catalog: [
       { id: 'm9a', label: 'M9A', description: '重返未来：1999 小助手',
         mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: { repository: 'MAA1999/M9A', asset: hostAsset } },
     ],
-    // Users' own settings and diagnostics written inside the project folder.
-    preserve: ['config', 'debug', 'cache'],
+    updater: releaseUpdater({
+      // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
+      // `mirrorchyan_multiplatform: false` publishes one package for every system.
+      async mirrorchyan(installation) {
+        const { rid, multiplatform } = await interfaceMeta(installation.path)
+        return rid ? { rid, ...multiplatform === false ? {} : { platform: hostMirrorPlatform() } } : undefined
+      },
+      async github(installation): Promise<GithubResource | undefined> {
+        const slug = repository((await interfaceMeta(installation.path)).github)
+        return slug ? { repository: slug, asset: hostAsset } : undefined
+      },
+      compareVersions: compareMirrorVersions,
+      // Users' own settings and diagnostics written inside the project folder.
+      preserve: ['config', 'debug', 'cache'],
+    }),
     actions: [
       { id: 'agent-python', label: '准备 Python Agent 环境', async run(installation) {
         const result = await environments.prepare(installation.path)
