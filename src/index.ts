@@ -54,6 +54,8 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
     catalog: [
       { id: 'm9a', label: 'M9A', description: '重返未来：1999 小助手',
         mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: { repository: 'MAA1999/M9A', asset: hostAsset } },
+      // Mirror酱 has no MSS resource.
+      { id: 'mss', label: 'MSS', description: '星塔旅人小助手', github: { repository: 'MaaStellaSora/MaaStellaSora', asset: hostAsset } },
     ],
     updater: releaseUpdater({
       // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
