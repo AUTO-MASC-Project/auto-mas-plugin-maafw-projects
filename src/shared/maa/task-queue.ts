@@ -1,4 +1,3 @@
-import type { Field } from '@auto-mas/plugin-sdk/server/ui'
 import type { MaaOptionValue, MaaRunInput } from './project.ts'
 
 export type MaaTaskQueueItem = {
@@ -7,14 +6,6 @@ export type MaaTaskQueueItem = {
   /** Display name for this copy of the task, at most 40 characters. Does not affect which task runs. */
   label?: string
   options?: Record<string, MaaOptionValue>
-}
-
-export function maaTaskQueueField(id: string, account = false): Field {
-  return {
-    key: 'taskQueue', label: account ? '账号任务实例队列（可选）' : '任务实例队列（可选）',
-    kind: 'textarea', editor: `${id}-task-queue`, sourceInputs: [account ? 'scriptId' : 'projectPath', 'controller', 'resource', 'preset'], plannable: true,
-    hint: '可重复添加任务并分别设置选项。按天换用不同的队列请使用计划表。留空沿用普通任务队列或项目预设。',
-  }
 }
 
 export function readMaaTaskQueue(value: unknown): MaaTaskQueueItem[] | undefined {
