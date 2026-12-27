@@ -7,6 +7,7 @@ import { field, text, ui } from '@auto-mas/plugin-sdk/server/features'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { compareMirrorVersions, hostMirrorPlatform } from '@auto-mas/plugin-sdk/server/mirrorchyan'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import { frontendOf, pickAsset, type Frontend } from './frontend.ts'
 import { MaaAgentEnvironments } from './lib/maa/agent-environment.ts'
 import { MaaNodeAgentEnvironments } from './lib/maa/node-agent-environment.ts'
 import { probeNativeMaa } from './shared/maa/native-runtime.ts'
@@ -43,6 +44,12 @@ export function hostAsset(name: string) {
   return arch ? arch.test(name) || !otherArch : !otherArch
 }
 
+const githubResource = (repository: string, frontend: Frontend | undefined): GithubResource =>
+  ({ repository, asset: (name, names) => pickAsset(names, hostAsset, frontend) === name })
+
+// M9A publishes MXU as a disk image on macOS and not at all for Linux on arm64.
+const hasM9aMxu = process.platform === 'win32' || process.platform === 'linux' && process.arch === 'x64'
+
 export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnvironments: MaaNodeAgentEnvironments): InstallationProvider {
   return {
     label: 'MaaFramework 项目', pathKind: 'directory', pathHint: '包含 interface.json 的 ProjectInterface V2 项目目录。',
@@ -52,10 +59,12 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
     },
     // Projects that can be installed from scratch. Each package carries its own interface.json, which then drives updates.
     catalog: [
-      { id: 'm9a', label: 'M9A', description: '重返未来：1999 小助手',
-        mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: { repository: 'MAA1999/M9A', asset: hostAsset } },
-      // Mirror酱 has no MSS resource.
-      { id: 'mss', label: 'MSS', description: '星塔旅人小助手', github: { repository: 'MaaStellaSora/MaaStellaSora', asset: hostAsset } },
+      { id: 'm9a-mfaa', label: 'M9A（MFAA 界面）', description: '重返未来：1999 小助手。两种界面功能相同，任选一种，之后按所选的界面更新',
+        mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: githubResource('MAA1999/M9A', 'MFAA') },
+      ...hasM9aMxu ? [{ id: 'm9a-mxu', label: 'M9A（MXU 界面）', description: '重返未来：1999 小助手。两种界面功能相同，任选一种，之后按所选的界面更新',
+        mirrorchyan: { rid: 'M9A-MXU', platform: hostMirrorPlatform() }, github: githubResource('MAA1999/M9A', 'MXU') }] : [],
+      { id: 'mss', label: 'MSS', description: '星塔旅人小助手',
+        mirrorchyan: { rid: 'SSAH', platform: hostMirrorPlatform() }, github: githubResource('MaaStellaSora/MaaStellaSora', 'MFAA') },
     ],
     updater: releaseUpdater({
       // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
@@ -65,8 +74,17 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
         return rid ? { rid, ...multiplatform === false ? {} : { platform: hostMirrorPlatform() } } : undefined
       },
       async github(installation): Promise<GithubResource | undefined> {
-        const slug = repository((await interfaceMeta(installation.path)).github)
-        return slug ? { repository: slug, asset: hostAsset } : undefined
+        const { github, rid } = await interfaceMeta(installation.path)
+        const slug = repository(github)
+        return slug ? githubResource(slug, await frontendOf(installation.path, rid)) : undefined
+      },
+      // Some projects publish both front ends under one Mirror酱 resource.
+      async accepts(installation, content) {
+        const installed = await frontendOf(installation.path, (await interfaceMeta(installation.path)).rid)
+        const received = await frontendOf(content)
+        if (installed && received && installed !== received) {
+          throw new Error(`下载到的是 ${received} 版安装包，与已安装的 ${installed} 版不同，未更新。请把更新源改为 GitHub，或手动更新`)
+        }
       },
       compareVersions: compareMirrorVersions,
       // Users' own settings and diagnostics written inside the project folder.
