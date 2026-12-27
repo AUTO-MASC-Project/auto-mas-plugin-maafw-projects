@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "AUTO-MAS MaaFramework project program type",
+  "description": "MASzuran MaaFramework project program type",
   "mas": {
     "hidden": false,
     "category": "game-management",
