@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MASzuran MaaFramework project program type",
+  "description": "MASuzuran MaaFramework project program type",
   "mas": {
     "hidden": false,
     "category": "game-management",
