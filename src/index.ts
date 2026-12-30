@@ -5,7 +5,7 @@ import { parse as parseJsonc } from 'jsonc-parser'
 import { releaseUpdater, type Environment, type GithubResource, type InstallationProvider } from '@auto-mas/plugin-sdk/server/environment'
 import { field, text, ui } from '@auto-mas/plugin-sdk/server/features'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
-import { compareMirrorVersions, hostMirrorPlatform } from '@auto-mas/plugin-sdk/server/mirrorchyan'
+import { compareMirrorVersions } from '@auto-mas/plugin-sdk/server/mirrorchyan'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { frontendOf, pickAsset, type Frontend } from './frontend.ts'
 import { MaaAgentEnvironments } from './lib/maa/agent-environment.ts'
@@ -60,18 +60,18 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
     // Projects that can be installed from scratch. Each package carries its own interface.json, which then drives updates.
     catalog: [
       { id: 'm9a-mfaa', label: 'M9A（MFAA 界面）', description: '重返未来：1999 小助手。两种界面功能相同，任选一种，之后按所选的界面更新',
-        mirrorchyan: { rid: 'M9A', platform: hostMirrorPlatform() }, github: githubResource('MAA1999/M9A', 'MFAA') },
+        mirrorchyan: { rid: 'M9A' }, github: githubResource('MAA1999/M9A', 'MFAA') },
       ...hasM9aMxu ? [{ id: 'm9a-mxu', label: 'M9A（MXU 界面）', description: '重返未来：1999 小助手。两种界面功能相同，任选一种，之后按所选的界面更新',
-        mirrorchyan: { rid: 'M9A-MXU', platform: hostMirrorPlatform() }, github: githubResource('MAA1999/M9A', 'MXU') }] : [],
+        mirrorchyan: { rid: 'M9A-MXU' }, github: githubResource('MAA1999/M9A', 'MXU') }] : [],
       { id: 'mss', label: 'MSS', description: '星塔旅人小助手',
-        mirrorchyan: { rid: 'SSAH', platform: hostMirrorPlatform() }, github: githubResource('MaaStellaSora/MaaStellaSora', 'MFAA') },
+        mirrorchyan: { rid: 'SSAH' }, github: githubResource('MaaStellaSora/MaaStellaSora', 'MFAA') },
     ],
     updater: releaseUpdater({
-      // MaaFramework projects publish one package per system to Mirror酱, named by interface.json; a project that sets
-      // `mirrorchyan_multiplatform: false` publishes one package for every system.
+      // 只有项目明确声明通用包时才省略系统和架构。
       async mirrorchyan(installation) {
         const { rid, multiplatform } = await interfaceMeta(installation.path)
-        return rid ? { rid, ...multiplatform === false ? {} : { platform: hostMirrorPlatform() } } : undefined
+        if (!rid) return undefined
+        return multiplatform === false ? { rid, platform: {} } : { rid }
       },
       async github(installation): Promise<GithubResource | undefined> {
         const { github, rid } = await interfaceMeta(installation.path)
