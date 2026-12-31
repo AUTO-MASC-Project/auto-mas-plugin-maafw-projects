@@ -6,7 +6,6 @@ import { releaseUpdater, type Environment, type GithubResource, type Installatio
 import { field, text, ui } from '@auto-mas/plugin-sdk/server/features'
 import type { Feature, FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { compareMirrorVersions } from '@auto-mas/plugin-sdk/server/mirrorchyan'
-import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { frontendOf, pickAsset, type Frontend } from './frontend.ts'
 import { MaaAgentEnvironments } from './lib/maa/agent-environment.ts'
 import { MaaNodeAgentEnvironments } from './lib/maa/node-agent-environment.ts'
@@ -91,6 +90,9 @@ export function maafwProjectProvider(environments: MaaAgentEnvironments, nodeEnv
       preserve: ['config', 'debug', 'cache'],
     }),
     actions: [
+      { id: 'inspect', label: '预览项目接口', async run(installation) {
+        return inspectProject(installation.path)
+      } },
       { id: 'agent-python', label: '准备 Python Agent 环境', async run(installation) {
         const result = await environments.prepare(installation.path)
         return `已准备 Python Agent 环境：${result.python}`
@@ -110,17 +112,13 @@ export default function createFeature({ dataDir, files }: FeatureRuntime): Featu
     inject: ['mas.ui', 'mas.environment'], apply(ctx: Context) {
       const environment = ctx.get('mas.environment') as Environment
       ctx.effect(() => environment.installations.register(maafwProjectKind, maafwProjectProvider(environments, nodeEnvironments)))
-      const inspect = async (input: Input) => (await import('./shared/maa/index.ts')).inspectProject(text(input, 'projectPath', '项目目录'))
-      const directory = field('projectPath', '后端主机上的项目目录', { required: true, kind: 'hostpath', directory: true })
       ui(ctx).panel(ctx, 'maafw-projects', [
-        { type: 'text', title: '登记项目', text: '在「脚本程序」页登记 MaaFramework 项目后，可在那里检查和安装更新、准备 Agent 环境。' },
-        { type: 'form', title: '预览 ProjectInterface 项目', action: 'maafw.inspect', result: true, fields: [directory] },
-        { type: 'form', title: '检查项目原生运行库', action: 'maafw.environment.probe-native', result: true, submitLabel: '检查原生运行库', fields: [
+        { type: 'text', title: '登记项目', text: '在「脚本程序」页登记 MaaFramework 项目后，可在那里预览项目接口、检查和安装更新、准备 Agent 环境。' },
+        { type: 'form', dialog: true, title: '检查项目原生运行库', action: 'maafw.environment.probe-native', result: true, submitLabel: '检查原生运行库', fields: [
           field('nativePython', '安装了 maafw 的 Python', { required: true, kind: 'hostpath' }),
           field('nativeLibraries', 'MaaFramework 原生库目录', { required: true, kind: 'hostpath', directory: true }),
         ] },
-      ], { 'maafw.inspect': inspect }, {
-        'maafw.inspect': inspect,
+      ], {}, {
         'maafw.environment.probe-native': input => probeNativeMaa(text(input, 'nativePython', 'Python'), text(input, 'nativeLibraries', '原生库目录'), files.forPlugin('maafw-projects')),
       })
     },
