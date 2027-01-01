@@ -2,6 +2,7 @@ import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { adbEnvironment } from '@auto-mas/plugin-sdk/server/environment';
 import { readLines, terminateTree } from './process.ts';
+import { workerLog } from './worker-log.ts';
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle';
 import type { MaaRunInput } from './project.ts';
 
@@ -16,12 +17,13 @@ type WorkerMessage =
 const workerPath = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url));
 
 export async function runMaa(input: MaaRunInput, options: RunOptions, directory: string, work: string): Promise<void> {
-  const { signal, log, started, launchProcess } = options;
+  const { signal, started, launchProcess } = options;
+  const log = workerLog(options);
   signal.throwIfAborted();
   const env = { TMPDIR: work, TEMP: work, TMP: work, PYTHONDONTWRITEBYTECODE: '1', ...adbEnvironment(input.adbServerPort), ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
   if (launchProcess) {
     await launchProcess({ command: process.execPath, args: [workerPath, '--mas-stdio'], env, cwd: directory,
-      stdin: JSON.stringify({ type: 'run', input }) }, options);
+      stdin: JSON.stringify({ type: 'run', input }) }, { ...options, log });
     return;
   }
   await new Promise<void>((resolve, reject) => {
@@ -43,7 +45,7 @@ export async function runMaa(input: MaaRunInput, options: RunOptions, directory:
     function abort() {
       if (worker.connected) worker.send({ type: 'stop' }, () => undefined);
       stopTimer = setTimeout(() => {
-        log('MaaFramework stop deadline reached. Terminating the worker and its project processes.');
+        log('[WRN] MaaFramework 没有在 5 秒内停止，正在结束它和项目启动的进程');
         if (worker.pid) void terminateTree(worker.pid);
         for (const pid of processes) void terminateTree(pid);
         deadline = setTimeout(() => {

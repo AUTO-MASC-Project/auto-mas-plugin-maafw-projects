@@ -127,7 +127,7 @@ def run(job, framework_version):
     # Agent executables own their libraries. Apply the override only to this worker.
     env.pop('MAAFW_BINARY_PATH', None)
     for index, pretask in enumerate(job['pretasks'], 1):
-        say(f'执行前置任务 {index}')
+        say(f'[DBG] 启动前置任务 {index}')
         cwd = pretask.get('directory', directory)
         args = [arg.replace('{PROJECT_DIR}', cwd) for arg in pretask['args']]
         if pretask.get('optionArgument'):
@@ -147,7 +147,7 @@ def run(job, framework_version):
     agents = []
     try:
         for index, agent in enumerate(job['agents'], 1):
-            say(f'启动 Agent {index}')
+            say(f'[DBG] 启动 Agent {index}')
             client = AgentClient(agent.get('identifier'))
             if not client.identifier or not client.bind(resource) or not client.register_sink(resource, controller, tasker):
                 raise RuntimeError(f'Agent {index} 无法绑定 MaaFramework')
@@ -166,18 +166,18 @@ def run(job, framework_version):
             ident = f"{index}.{task['name']}"
             fields = {'id': ident, 'l': task.get('label') or task['name'], 'i': index, 'n': total}
             mark('start', **fields)
-            say('开始任务 ' + task['name'])
+            say('[DBG] 任务 ' + task['name'] + ' 的入口：' + task['entry'])
             timed_out = []
             timer = None
             limit = task.get('limitMinutes') or 0
             if limit > 0:
                 def stop_task():
                     timed_out.append(True)
-                    say(f"任务 {task['name']} 超过 {limit} 分钟，正在停止")
+                    say(f"[WRN] 任务 {task['name']} 超过 {limit} 分钟，正在停止")
                     try:
                         tasker.post_stop().wait()
                     except Exception as error:
-                        say('停止任务失败：' + str(error))
+                        say('[WRN] 停止任务失败：' + str(error))
                 timer = threading.Timer(limit * 60, stop_task)
                 timer.daemon = True
                 timer.start()
@@ -190,7 +190,6 @@ def run(job, framework_version):
                 raise RuntimeError('Agent 提前退出')
             if succeeded and not timed_out:
                 mark('done', **fields)
-                say('完成任务 ' + task['name'])
                 continue
             if timed_out:
                 mark('timeout', m=f'{limit} 分钟', **fields)
@@ -199,9 +198,9 @@ def run(job, framework_version):
             if not task.get('nonFatal'):
                 failures.append(task['name'])
             if task.get('abortRound') or (timed_out and index == 1):
-                say('任务 ' + task['name'] + ' 结束本轮')
+                say('[WRN] 任务 ' + task['name'] + ' 未完成，按设置结束本轮，其余任务不再运行')
                 break
-            say('任务 ' + task['name'] + ' 失败，继续后续任务')
+            say('[DBG] 继续运行后面的任务')
         if failures:
             raise RuntimeError('任务执行失败：' + '、'.join(failures[:5]))
     finally:
@@ -237,7 +236,7 @@ def main():
         if not binding_number or not library_number or binding_number.group(1) != library_number.group(1):
             raise RuntimeError(f'MaaFramework 原生库 {framework_version} 与 Python 绑定 {binding_version} 不匹配')
         if request.get('job') is not None:
-            say('MaaFramework 项目原生运行库 ' + framework_version)
+            say('[INF] MaaFramework 项目原生运行库 ' + framework_version)
             run(request['job'], framework_version)
         say('MAS_MAA_NATIVE_DONE ' + framework_version)
     finally:

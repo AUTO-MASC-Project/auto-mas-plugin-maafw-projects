@@ -31,9 +31,9 @@ function stop() {
   if (!nativeStop && activeTasker) {
     const tasker = activeTasker;
     try {
-      nativeStop = tasker.post_stop().wait().catch((error: unknown) => log(`MaaFramework stop request failed: ${String(error)}`));
+      nativeStop = tasker.post_stop().wait().catch((error: unknown) => log(`[WRN] 请求 MaaFramework 停止失败：${String(error)}`));
     } catch (error) {
-      log(`MaaFramework stop request failed: ${String(error)}`);
+      log(`[WRN] 请求 MaaFramework 停止失败：${String(error)}`);
     }
   }
   cancellation.abort(new DOMException('MaaFramework run stopped.', 'AbortError'));
@@ -153,11 +153,11 @@ async function makeController(sdk: typeof maa, definition: ControllerPlan, input
     const device = matches[0];
     if (device) {
       const [, adbPath, address, screencap, inputMethod, config] = device;
-      log(`ADB device ${address}`);
+      log(`[DBG] ADB 设备 ${address}`);
       return new sdk.AdbController(adbPath, address, mask(input.adbScreencap, screencap) as typeof screencap, mask(input.adbInput, inputMethod) as typeof inputMethod, config);
     }
     if (!input.address || !adb) throw new Error('No matching ADB device was discovered. Connect a device or set both its ADB executable and address.');
-    log(`ADB device ${input.address}`);
+    log(`[DBG] ADB 设备 ${input.address}`);
     return new sdk.AdbController(adb, input.address, mask(input.adbScreencap, sdk.AdbScreencapMethod.Default) as typeof sdk.AdbScreencapMethod.Default,
       mask(input.adbInput, sdk.AdbInputMethod.Default) as typeof sdk.AdbInputMethod.Default, '{}');
   }
@@ -178,7 +178,7 @@ async function makeController(sdk: typeof maa, definition: ControllerPlan, input
     if (matches.length > 1) throw new Error('Multiple Win32 windows match. Set an explicit window handle.');
     handle = matches[0][0];
   }
-  log(`Win32 window ${handle}`);
+  log(`[DBG] Win32 窗口 ${handle}`);
   return new sdk.Win32Controller(
     handle,
     winMethod(sdk.Win32ScreencapMethod, input.win32Screencap || config.screencap, 'Background', true),
@@ -194,7 +194,7 @@ async function requireSuccess(job: { wait: () => Promise<{ succeeded: boolean }>
 }
 
 function cleanup(action: () => void) {
-  try { action(); } catch (error) { log(`MaaFramework cleanup warning: ${String(error)}`); }
+  try { action(); } catch (error) { log(`[DBG] 释放 MaaFramework 资源时出错，不影响结果：${String(error)}`); }
 }
 
 async function execute(input: MaaRunInput): Promise<void> {
@@ -205,13 +205,13 @@ async function execute(input: MaaRunInput): Promise<void> {
   const sdk = await loadSDK();
   sdk.Global.stdout_level = 'Warn';
   const environment = { ...plan.agentEnvironment, PI_CLIENT_MAAFW_VERSION: sdk.Global.version };
-  log(`MaaFramework ${sdk.Global.version} · ${project.label} · ${plan.controller.name} · ${plan.resource.name}`);
-  for (const warning of plan.warnings) log(warning);
-  if (plan.controller.permission_required === true) log('This controller requires the application to run with administrator privileges.');
+  log(`[INF] MaaFramework ${sdk.Global.version} · ${project.label} · ${plan.controller.name} · ${plan.resource.name}`);
+  for (const warning of plan.warnings) log(`[WRN] ${warning}`);
+  if (plan.controller.permission_required === true) log('[WRN] 此控制器要求以管理员身份运行 MASuzuran');
 
   for (const [index, pretask] of plan.pretasks.entries()) {
     const label = `Pretask ${index + 1}`;
-    log(`${label} starting`);
+    log(`[DBG] 启动前置任务 ${index + 1}`);
     const command = bindNodeAgent(pretask, project.directory, nodeAgent);
     const args = expandArgs(command.args, command.directory);
     if (pretask.optionArgument) args.push(pretask.optionArgument);
@@ -235,12 +235,12 @@ async function execute(input: MaaRunInput): Promise<void> {
   try {
     for (const path of plan.resourcePaths) {
       signal.throwIfAborted();
-      log(`Loading resource ${path}`);
+      log(`[DBG] 加载资源 ${path}`);
       await requireSuccess(resource.post_bundle(path), `MaaFramework could not load resource ${path}.`);
     }
-    if (typeof plan.resource.hash === 'string' && resource.hash !== plan.resource.hash) log(`Resource hash mismatch for ${plan.resource.name}.`);
+    if (typeof plan.resource.hash === 'string' && resource.hash !== plan.resource.hash) log(`[WRN] 资源「${plan.resource.name}」的校验值与项目声明不一致，可能不完整或被改过`);
     for (const path of plan.attachedPaths) {
-      log(`Loading controller resource ${path}`);
+      log(`[DBG] 加载控制器资源 ${path}`);
       await requireSuccess(resource.post_bundle(path), `MaaFramework could not load resource ${path}.`);
     }
     signal.throwIfAborted();
@@ -265,7 +265,7 @@ async function execute(input: MaaRunInput): Promise<void> {
       client.register_controller_sink(controller);
       client.register_tasker_sink(tasker);
       const label = `Agent ${index + 1}`;
-      log(`${label} starting`);
+      log(`[DBG] 启动 Agent ${index + 1}`);
       const command = bindNodeAgent(agent, project.directory, nodeAgent);
       const args = [...expandArgs(command.args, command.directory), client.identifier];
       const spawned = startProjectCommand(command, args, command.directory, environment, label, false, input.agentPython);
@@ -295,14 +295,14 @@ async function execute(input: MaaRunInput): Promise<void> {
       const id = `${index + 1}.${task.name}`;
       const mark = { id, l: task.label, i: index + 1, n: total };
       log(formatTaskMark({ s: 'start', ...mark }));
-      log(`Starting ${task.name} (${task.entry})`);
+      log(`[DBG] 任务 ${task.name} 的入口：${task.entry}`);
       const job = tasker.post_task(task.entry, task.override);
       taskOperation = job.wait().then(() => undefined);
       let timedOut = false;
       const timer = task.limitMinutes > 0 ? setTimeout(() => {
         timedOut = true;
-        log(`Task ${task.name} exceeded ${task.limitMinutes} minutes. Stopping it.`);
-        try { void tasker?.post_stop().wait().catch(() => undefined); } catch (error) { log(`MaaFramework stop request failed: ${String(error)}`); }
+        log(`[WRN] 任务 ${task.name} 超过 ${task.limitMinutes} 分钟，正在停止`);
+        try { void tasker?.post_stop().wait().catch(() => undefined); } catch (error) { log(`[WRN] 请求 MaaFramework 停止失败：${String(error)}`); }
       }, task.limitMinutes * 60_000) : undefined;
       let succeeded = false;
       try {
@@ -311,18 +311,17 @@ async function execute(input: MaaRunInput): Promise<void> {
       signal.throwIfAborted();
       if (succeeded && !timedOut) {
         log(formatTaskMark({ s: 'done', ...mark }));
-        log(`Completed ${task.name}`);
         continue;
       }
       const reason = timedOut ? `${task.limitMinutes} 分钟` : undefined;
       log(formatTaskMark({ s: timedOut ? 'timeout' : 'fail', ...mark, ...(reason && { m: reason }) }));
       if (!task.nonFatal) failures.push(task.name);
-      else log(`Task ${task.name} failed. It does not count against the run.`);
+      else log(`[INF] 任务 ${task.name} 未完成，按设置不计入运行结果`);
       if (task.abortRound || timedOut && index === 0) {
-        log(`Task ${task.name} ended the round.`);
+        log(`[WRN] 任务 ${task.name} 未完成，按设置结束本轮，其余任务不再运行`);
         break;
       }
-      log(`Task ${task.name} failed. Continuing with the next task.`);
+      log('[DBG] 继续运行后面的任务');
     }
     if (failures.length) throw new Error(`MaaFramework task ${failures.slice(0, 5).join(', ')} failed${failures.length > 5 ? ` and ${failures.length - 5} more` : ''}.`);
   } catch (error) {

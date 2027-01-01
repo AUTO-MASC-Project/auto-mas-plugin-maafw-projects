@@ -1,4 +1,5 @@
 import type { PluginFiles } from '@auto-mas/plugin-sdk/server/files'
+import { errorText, mapRunLogger, runLogger } from '@auto-mas/plugin-sdk/server/logging'
 import type { GameDay } from '@auto-mas/plugin-sdk/server/game-clock'
 import { realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -12,6 +13,7 @@ import { loadProject, planRun, type MaaRunInput } from './project.ts'
 import { loadPeriodRecords, markPeriodDone, readPeriodTasks, savePeriodRecords, splitPeriodTasks, type PeriodTasks } from './period.ts'
 import { formatTaskMark, parseTaskMark } from './run-report.ts'
 import { passwordInputs, redact, revealOptions } from './secrets.ts'
+import { workerLog } from './worker-log.ts'
 
 const framework = process.platform === 'win32' ? 'MaaFramework.dll' : process.platform === 'darwin' ? 'libMaaFramework.dylib' : 'libMaaFramework.so'
 
@@ -34,10 +36,11 @@ async function invoke(paths: NonNullable<Awaited<ReturnType<typeof nativeRuntime
   const args = ['-u', '-X', 'utf8', '-c', nativeWorkerSource]
   const proc = { command: paths.nativePython, args, cwd: directory, env: { ...adbEnvironment(adbServerPort),
     TMPDIR: work, TEMP: work, TMP: work, PYTHONDONTWRITEBYTECODE: '1' } }
+  const log = workerLog(options)
   const execution = { ...options, log(line: string) {
     if (line.startsWith('MAS_MAA_NATIVE_DONE ')) version = line.slice('MAS_MAA_NATIVE_DONE '.length)
     else if (line.startsWith('MAS_MAA_NATIVE_ERROR ')) failure = line.slice('MAS_MAA_NATIVE_ERROR '.length)
-    else options.log(line)
+    else log(line)
   } }
   try {
     if (options.launchProcess) {
@@ -82,7 +85,8 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions, fi
   const work = await files.work()
   const revealed = new Set<string>()
   const safeLog = (line: string) => options.log(redact(line, revealed))
-  let wrapped: RunOptions = { ...options, log: safeLog }
+  const logger = mapRunLogger(runLogger(options), line => redact(line, revealed))
+  let wrapped: RunOptions = { ...options, log: safeLog, logger }
   try {
     let current: MaaRunInput = { ...input, lenient: true, projectPath: resolve(input.projectPath) }
     const project = await loadProject(current.projectPath)
@@ -97,7 +101,7 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions, fi
       const { run, skipped } = splitPeriodTasks(plan.tasks.map(task => ({ name: task.origin, task })), limits, records, scope.day)
       for (const item of skipped) safeLog(formatTaskMark({ s: 'skip', id: item.task.task.name, l: item.task.task.label, m: item.reason, k: 'period' }))
       if (!run.length) {
-        safeLog('今天要做的周期任务都已完成，本次不再运行。')
+        logger.info('今天要做的周期任务都已完成，本次不再运行')
         return
       }
       if (skipped.length) {
@@ -115,7 +119,8 @@ export async function runMaaSelected(input: MaaRunInput, options: RunOptions, fi
         safeLog(line)
         const mark = parseTaskMark(line)
         const origin = mark?.s === 'done' ? ids.get(mark.id) : undefined
-        if (origin && markPeriodDone(records, limits, origin, scope.day)) saving = saving.then(() => savePeriodRecords(dir, records)).catch(() => undefined)
+        if (origin && markPeriodDone(records, limits, origin, scope.day)) saving = saving.then(() => savePeriodRecords(dir, records))
+          .catch(error => logger.warn(`保存周期任务的完成记录失败，这些任务下次可能重复运行：${errorText(error)}`))
       } }
       try { await runProject(await reveal(current, files, passwords, revealed), wrapped, directory, work) } finally { await saving }
       return
@@ -139,6 +144,7 @@ async function runProject(input: MaaRunInput, options: RunOptions, directory: st
   if (!native) return runMaa(input, options, directory, work)
   const project = await loadProject(input.projectPath)
   const plan = planRun(project, input)
+  for (const warning of plan.warnings) runLogger(options).warn(warning)
   const nodeAgent = input.agentNodeRoot && await readNodeAgentEnvironment(input.agentNodeRoot, project.directory) || undefined
   const { adbPath, address, windowHandle, agentPython, adbScreencap, adbInput, win32Screencap, win32Mouse, win32Keyboard } = input
   await invoke(native, { ...plan, directory: project.directory, input: { adbPath, address, windowHandle, agentPython, adbScreencap, adbInput, win32Screencap, win32Mouse, win32Keyboard },
